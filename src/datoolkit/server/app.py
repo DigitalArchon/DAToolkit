@@ -657,7 +657,7 @@ def create_app(token: str, make_engine: Callable[[Callable[[dict], None]], Engin
 
     @app.get("/api/cases")
     async def list_cases(e: Engine = Depends(auth)):
-        return {"cases": e.list_cases()}
+        return {"cases": await e.read_cases()}
 
     @app.post("/api/cases/delete")
     async def delete_cases(body: dict, e: Engine = Depends(auth)):
@@ -904,7 +904,7 @@ def create_app(token: str, make_engine: Callable[[Callable[[dict], None]], Engin
 
     @app.post("/api/export/markdown")
     async def export_md(e: Engine = Depends(auth)):
-        return e.export_markdown()
+        return await e.write_markdown()
 
     @app.get("/api/export/full")
     async def export_full(terminals: bool = False, e: Engine = Depends(auth)):

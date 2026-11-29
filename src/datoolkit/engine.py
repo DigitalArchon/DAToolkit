@@ -2263,6 +2263,10 @@ class Engine:
     def list_cases(self) -> list[dict]:
         return Case.list_all()
 
+    async def read_cases(self) -> list[dict]:
+        """list_cases(), every case's case.json read off the event loop (_case_read)."""
+        return await self._case_read(Case.list_all)
+
     def delete_cases(self, ids: list[str]) -> dict:
         """Permanently delete cases from disk. The open case can't be deleted: its sessions
         are still writing transcripts into it."""
@@ -5916,10 +5920,26 @@ class Engine:
         """Write transcript.md into the case folder and return it for saving elsewhere."""
         if not self.case:
             raise UserError("No case to export.")
-        path = self.case.export_markdown(self.chat, self.queue.to_list(), self.hypotheses)
+        case = self.case
+        path, content = self._markdown_of(case, self.chat, self.queue.to_list(), self.hypotheses)
         self.log("exported_markdown", path=str(path))
-        return {"path": str(path), "filename": f"{self.case.id}-transcript.md",
-                "content": path.read_text(encoding="utf-8")}
+        return {"path": str(path), "filename": f"{case.id}-transcript.md", "content": content}
+
+    async def write_markdown(self) -> dict:
+        """export_markdown(), transcript.md written and read back off the event loop (_case_read),
+        from what is in memory as it is now."""
+        if not self.case:
+            raise UserError("No case to export.")
+        case = self.case
+        path, content = await self._case_read(self._markdown_of, case, copy.deepcopy(self.chat), self.queue.to_list(),
+                                              copy.deepcopy(self.hypotheses))
+        case.log("exported_markdown", path=str(path))
+        return {"path": str(path), "filename": f"{case.id}-transcript.md", "content": content}
+
+    @staticmethod
+    def _markdown_of(case: Case, chat: list, queue: list, hypotheses: list) -> tuple[Path, str]:
+        path = case.export_markdown(chat, queue, hypotheses)
+        return path, path.read_text(encoding="utf-8")
 
     def _requests(self) -> list[dict]:
         return self._requests_in(self.case.dir)

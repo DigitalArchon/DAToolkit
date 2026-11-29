@@ -697,6 +697,7 @@ async def test_the_case_files_the_page_asks_for_are_read_off_the_event_loop(env,
     import time
 
     from datoolkit import engine as engine_mod
+    from datoolkit.case import Case
 
     engine, _, _ = env
     engine.new_case("files", "open")
@@ -714,6 +715,13 @@ async def test_the_case_files_the_page_asks_for_are_read_off_the_event_loop(env,
     assert data.startswith(b"PK") and name.endswith("-full-export.zip")
     await engine.search_cases("anything")
     assert len(seen) == 4 and loop_thread not in seen
+    real_list = Case.list_all
+    monkeypatch.setattr(Case, "list_all", staticmethod(lambda *a: seen.append(threading.current_thread()) or real_list(*a)))
+    assert [c["name"] for c in await engine.read_cases()] == ["files"]
+    monkeypatch.setattr(Engine, "_markdown_of", staticmethod(
+        lambda *a, _real=Engine._markdown_of: seen.append(threading.current_thread()) or _real(*a)))
+    assert "# files" in (await engine.write_markdown())["content"]
+    assert len(seen) == 6 and loop_thread not in seen
     # a read that doesn't come back is given CASE_READ_SECONDS, and the loop goes on meanwhile
     monkeypatch.setattr(engine_mod, "CASE_READ_SECONDS", 0.3)
     monkeypatch.setattr(Engine, "_timeline_of", staticmethod(lambda folder: time.sleep(30)))
