@@ -618,6 +618,9 @@ def test_a_failed_start_is_told_to_the_desktop_only_where_nobody_reads_stderr(mo
     monkeypatch.setattr(app_mod.sys, "stderr", io.StringIO())
     app_mod.tell_desktop("DA Toolkit didn't start", "body")
     assert started and started[0][:2] == ["gdbus", "call"] and "'DA Toolkit didn\\'t start'" in started[0]
+    parameters = started[0][started[0].index("org.freedesktop.Notifications.Notify") + 1:]
+    assert len(parameters) == 8 and not [p for p in parameters if p.startswith("-")], \
+        "gdbus takes an argument that starts with - for an option, and calls nothing"
 
     def no_gdbus(argv, **kw):
         raise FileNotFoundError("gdbus")

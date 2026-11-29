@@ -348,10 +348,12 @@ def tell_desktop(summary: str, body: str = "") -> None:
             return
     except (AttributeError, ValueError):     # no stderr, or a closed one: the desktop is the only way to say it
         pass
+    # each parameter in GVariant's text form, typed: a bare -1 (the server's own timeout) was taken by gdbus for an
+    # option, and nothing was shown (seen in the lab, Fedora 44)
     argv = ["gdbus", "call", "--session", "--dest", "org.freedesktop.Notifications",
             "--object-path", "/org/freedesktop/Notifications", "--method", "org.freedesktop.Notifications.Notify",
-            _gvariant_text("DA Toolkit"), "0", "''", _gvariant_text(summary), _gvariant_text(body), "@as []",
-            "@a{sv} {}", "-1"]
+            _gvariant_text("DA Toolkit"), "uint32 0", "''", _gvariant_text(summary), _gvariant_text(body), "@as []",
+            "@a{sv} {}", "int32 -1"]
     try:
         subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                          start_new_session=True, env=hostenv.host_env())
