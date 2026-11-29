@@ -817,6 +817,10 @@ class Engine:
     # sizes) holds here without being written (_save with quiet).
     SETTINGS_ELSEWHERE = ("Settings were changed by another DA Toolkit that is running. Close this one and start it "
                           "again to pick them up; nothing was saved here.")
+    # another DA Toolkit held the file's lock past config.WRITER_SECONDS: it is saving them right now (until Nov 2026
+    # said as SETTINGS_ELSEWHERE, a restart asked for when trying again was all it took)
+    SETTINGS_BEING_SAVED = ("Another DA Toolkit is saving the same settings right now, so this change wasn't saved. "
+                            "Try it again in a moment.")
 
     def _settings_ours(self) -> None:
         """Before a change to the settings: UserError when another DA Toolkit has saved its own
@@ -829,10 +833,11 @@ class Engine:
         written: UserError, or False with `quiet`."""
         try:
             self._save_config(self.cfg)
-        except config_mod.ChangedElsewhere:
+        except config_mod.ChangedElsewhere as e:
             if quiet:
                 return False
-            raise UserError(self.SETTINGS_ELSEWHERE) from None
+            raise UserError(self.SETTINGS_BEING_SAVED if isinstance(e, config_mod.SavingElsewhere)
+                            else self.SETTINGS_ELSEWHERE) from None
         return True
 
     def _no_attestation(self, slot: str = "chat") -> None:

@@ -144,3 +144,27 @@ def test_a_save_doesnt_wait_for_good_on_another_da_toolkit_that_holds_the_file(t
         os.close(held)
     config_mod.save(cfg, path)                       # once it is let go of, saved as before
     assert path.exists()
+
+
+async def test_a_save_held_up_by_another_da_toolkits_save_is_said_as_that(two, monkeypatch):
+    """A save that waited WRITER_SECONDS for another DA Toolkit's save of the same file was refused in the words for
+    settings changed elsewhere, "Close this one and start it again": a restart, where trying again was all it took."""
+    import fcntl
+    import os
+
+    from datoolkit import config as config_mod
+
+    a, _, _ = two
+    monkeypatch.setattr(config_mod, "WRITER_SECONDS", 0.3)
+    held = os.open(config_mod.config_dir() / ".config.toml.lock", os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(held, fcntl.LOCK_EX)                 # the other one's save, under way
+    try:
+        with pytest.raises(UserError) as said:
+            a.save_settings({"font_size": 17})
+        assert str(said.value) == ("Another DA Toolkit is saving the same settings right now, so this change wasn't "
+                                   "saved. Try it again in a moment.")
+        assert config_mod.load().settings.font_size != 17
+    finally:
+        os.close(held)
+    a.save_settings({"font_size": 17})                # tried again: saved
+    assert config_mod.load().settings.font_size == 17

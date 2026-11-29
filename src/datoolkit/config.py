@@ -323,6 +323,12 @@ class ChangedElsewhere(Exception):
     running has saved settings since. Nothing was written."""
 
 
+class SavingElsewhere(ChangedElsewhere):
+    """Another DA Toolkit held config.toml's lock for longer than WRITER_SECONDS: it is saving the same
+    settings at this moment (or stopped answering while it was). Nothing was written; the file may be
+    just as this one read it, so trying again may well work."""
+
+
 def _digest(data: bytes | None) -> str | None:
     return None if data is None else hashlib.sha256(data).hexdigest()
 
@@ -361,7 +367,7 @@ def _one_writer(path: Path):
             except BlockingIOError:
                 if time.monotonic() >= end:
                     os.close(fd)
-                    raise ChangedElsewhere(f"{path.name} is being written by another DA Toolkit, which hasn't "
+                    raise SavingElsewhere(f"{path.name} is being written by another DA Toolkit, which hasn't "
                                            f"finished in {WRITER_SECONDS:g} seconds") from None
                 time.sleep(0.02)
             except OSError:
