@@ -551,3 +551,75 @@ def test_the_process_ends_with_work_still_running_on_its_threads():
                "threading.Thread(target=threading.Event().wait).start()\napp.leave(3)\n")
     done = subprocess.run([sys.executable, "-c", program], capture_output=True, text=True, timeout=20)
     assert done.returncode == 3 and "exit handlers ran" in done.stdout
+
+
+def test_a_start_that_fails_is_said_on_the_desktop_without_waiting_for_it(tmp_path):
+    """A start given up on ("didn't start within 30 seconds") was said on stderr alone: opened from the menu, DA
+    Toolkit's window simply never came, and nothing said why. It is a desktop notification too, sent by gdbus, which
+    isn't waited for: here a gdbus that notes what it was asked, then hangs."""
+    import os
+    import subprocess
+    import sys
+    import time
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    asked = tmp_path / "asked"
+    (bin_dir / "gdbus").write_text(f"#!/bin/sh\nprintf '%s\\n' \"$@\" > {asked}\nsleep 30\n")
+    (bin_dir / "gdbus").chmod(0o755)
+    patch = "async def start(self):\n    time.sleep(3600)\nengine.Engine.start = start"
+    environ = {k: v for k, v in os.environ.items() if k not in ("DISPLAY", "WAYLAND_DISPLAY")}
+    environ.update(HOME=str(tmp_path / "home"), XDG_CONFIG_HOME=str(tmp_path / "config"),
+                   XDG_DATA_HOME=str(tmp_path / "data"), XDG_STATE_HOME=str(tmp_path / "state"),
+                   XDG_RUNTIME_DIR=str(tmp_path / "run"), PATH=f"{bin_dir}:{os.environ.get('PATH', '')}",
+                   DISPLAY=":lab-test-display", PYTHON_KEYRING_BACKEND="keyring.backends.null.Keyring")
+    for d in ("home", "run"):
+        (tmp_path / d).mkdir(mode=0o700, exist_ok=True)
+    started = time.monotonic()
+    proc = subprocess.Popen([sys.executable, "-c", FROZEN.format(patch=patch), "--no-open", "--port", "0"],
+                            env=environ, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                            start_new_session=True)
+    try:
+        assert proc.wait(15) == 1
+        assert time.monotonic() - started < 12, "the notification isn't waited for"
+        assert "didn't start within 2 seconds" in proc.stdout.read()
+        for _ in range(50):
+            if asked.exists() and asked.read_text():
+                break
+            time.sleep(0.1)
+        said = asked.read_text().splitlines()
+        assert "org.freedesktop.Notifications.Notify" in said
+        assert "'DA Toolkit didn\\'t start'" in said
+        assert any("local server didn\\'t start within 2 seconds" in line for line in said)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(5)
+        subprocess.run(["pkill", "-f", f"^/bin/sh {bin_dir}/gdbus"], check=False)
+
+
+def test_a_failed_start_is_told_to_the_desktop_only_where_nobody_reads_stderr(monkeypatch):
+    import io
+
+    started = []
+    monkeypatch.setattr(app_mod.subprocess, "Popen", lambda argv, **kw: started.append(argv))
+
+    class Terminal(io.StringIO):
+        def isatty(self):
+            return True
+    monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
+    monkeypatch.delenv("DISPLAY", raising=False)
+    app_mod.tell_desktop("x")
+    assert started == [], "no desktop session"
+    monkeypatch.setenv("WAYLAND_DISPLAY", "wayland-lab")
+    monkeypatch.setattr(app_mod.sys, "stderr", Terminal())
+    app_mod.tell_desktop("x")
+    assert started == [], "a terminal shows it already"
+    monkeypatch.setattr(app_mod.sys, "stderr", io.StringIO())
+    app_mod.tell_desktop("DA Toolkit didn't start", "body")
+    assert started and started[0][:2] == ["gdbus", "call"] and "'DA Toolkit didn\\'t start'" in started[0]
+
+    def no_gdbus(argv, **kw):
+        raise FileNotFoundError("gdbus")
+    monkeypatch.setattr(app_mod.subprocess, "Popen", no_gdbus)
+    app_mod.tell_desktop("x")                         # nothing to send it with: stderr has it

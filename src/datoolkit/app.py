@@ -10,6 +10,7 @@ import secrets
 import shlex
 import signal
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -327,6 +328,37 @@ def window_problem() -> str | None:
     return None
 
 
+def _gvariant_text(text: str) -> str:
+    """`text` as a GVariant string in its text form (what gdbus call reads), quoted and escaped."""
+    escaped = text.replace("\\", "\\\\").replace("'", "\\'").replace("\n", "\\n")
+    return f"'{escaped}'"
+
+
+def tell_desktop(summary: str, body: str = "") -> None:
+    """`summary` as a desktop notification, for whoever opened DA Toolkit from the menu, who has no terminal to read
+    it in: until Nov 2026 a start that failed ("didn't start within 30 seconds") said so on stderr alone, and the
+    window simply never came. Sent by gdbus (GLib's own, there wherever the window can open), a program of its own
+    that is never waited for: the process ends right after, and a notification service that doesn't answer holds up
+    nothing of DA Toolkit's. Only in a desktop session, and only when stderr isn't a terminal, which shows it already.
+    Nothing is said if it can't be sent."""
+    if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+        return
+    try:
+        if sys.stderr.isatty():
+            return
+    except (AttributeError, ValueError):     # no stderr, or a closed one: the desktop is the only way to say it
+        pass
+    argv = ["gdbus", "call", "--session", "--dest", "org.freedesktop.Notifications",
+            "--object-path", "/org/freedesktop/Notifications", "--method", "org.freedesktop.Notifications.Notify",
+            _gvariant_text("DA Toolkit"), "0", "''", _gvariant_text(summary), _gvariant_text(body), "@as []",
+            "@a{sv} {}", "-1"]
+    try:
+        subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True, env=hostenv.host_env())
+    except OSError:                           # no gdbus here: stderr has it
+        pass
+
+
 def stop_on_signals(server) -> threading.Event:
     """In the browser, the signals that end DA Toolkit (Ctrl+C, SIGTERM, a logout's SIGHUP) ask the
     server to stop, as Quit does, so the engine closes the sessions, stops the guacd container and
@@ -445,11 +477,16 @@ def main(argv: list[str] | None = None) -> None:
     started = time.monotonic()
     while not server.started:
         if not thread.is_alive():
+            tell_desktop("DA Toolkit didn't start", "Its local server failed to start. Start it from a terminal "
+                         "(the AppImage, or datoolkit) to see why.")
             raise SystemExit("Server failed to start.")
         if time.monotonic() - started > START_SECONDS:
             # the engine's start held up by something that didn't answer: said, and the process ends (run)
             server.should_exit = True
-            raise SystemExit(f"DA Toolkit's local server didn't start within {START_SECONDS} seconds.")
+            said = f"DA Toolkit's local server didn't start within {START_SECONDS} seconds."
+            tell_desktop("DA Toolkit didn't start", f"{said} Something it reads as it starts didn't answer: its data "
+                         "folder on a network share that has gone, perhaps. Try again once it answers.")
+            raise SystemExit(said)
         time.sleep(0.05)
 
     url = f"http://127.0.0.1:{port}/?t={token}"
