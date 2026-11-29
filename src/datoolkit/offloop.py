@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import threading
+import time
 from typing import Any, Callable
 
 
@@ -53,3 +54,64 @@ async def on_own_thread(fn: Callable[..., Any], *args, seconds: float | None = N
         return await asyncio.wait_for(done, seconds)
     except asyncio.TimeoutError:
         raise TimedOut(f"it didn't finish within {seconds:g} seconds") from None
+
+
+class LatestWriter:
+    """Writes of a file that is written again and again (a case's state.json after every change),
+    done on a daemon thread of their own, one at a time; of those waiting, only the newest is
+    done (each is the whole file as it is now). The caller waits a short while for its write, so
+    on a disk that answers it is done when the call returns, as a write made in place is; past
+    that, and without waiting at all while a write before it is still at it after that long (a
+    folder on a share that has gone), it goes on, and the write is done when the folder answers."""
+
+    def __init__(self, name: str = "datoolkit-writer"):
+        self._name = name
+        self._lock = threading.Lock()
+        self._wake = threading.Event()
+        self._next: tuple[Callable[[], None], threading.Event] | None = None
+        self._since: float | None = None       # when the write under way began
+        self._thread: threading.Thread | None = None
+
+    def submit(self, write: Callable[[], None], wait: float) -> bool:
+        """`write` (which says its own errors) on the writer's thread; whether it was done within
+        `wait` seconds. A write still waiting its turn is dropped for this one."""
+        done = threading.Event()
+        with self._lock:
+            stuck = self._since is not None and time.monotonic() - self._since > wait
+            if self._next is not None:
+                self._next[1].set()             # dropped for this newer one, which writes the same file
+            self._next = (write, done)
+            if self._thread is None or not self._thread.is_alive():
+                self._thread = threading.Thread(target=self._run, name=self._name, daemon=True)
+                self._thread.start()
+            self._wake.set()
+        return False if stuck else done.wait(wait)
+
+    def idle(self, timeout: float) -> bool:
+        """Wait up to `timeout` for the writes handed to it to be done; whether they are."""
+        end = time.monotonic() + timeout
+        while True:
+            with self._lock:
+                if self._next is None and self._since is None:
+                    return True
+            if time.monotonic() >= end:
+                return False
+            time.sleep(0.01)
+
+    def _run(self) -> None:
+        while True:
+            self._wake.wait()
+            with self._lock:
+                self._wake.clear()
+                job, self._next = self._next, None
+                if job is None:
+                    continue
+                self._since = time.monotonic()
+            try:
+                job[0]()
+            except Exception:  # noqa: BLE001 - a write says its own errors
+                pass
+            finally:
+                with self._lock:
+                    self._since = None
+                job[1].set()

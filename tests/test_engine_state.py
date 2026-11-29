@@ -117,3 +117,46 @@ async def test_a_snapshot_reads_the_pin_store_once(env, monkeypatch):  # noqa: F
     engine.cfg.hosts = [h for h in engine.cfg.hosts if h.kind != "rdp"]
     engine._config_view()
     assert reads == []                                   # no host that could have a pin: not read at all
+
+
+async def test_the_case_state_is_written_off_the_event_loop_and_a_folder_that_doesnt_answer_doesnt_stop_it(
+        env, monkeypatch):  # noqa: F811
+    """state.json was written and flushed whole on the event loop after every change: a case folder
+    that didn't answer froze the window and every terminal for good."""
+    import json
+    import threading
+    import time
+
+    from datoolkit import engine as engine_mod
+    from datoolkit.case import Case
+
+    engine, _, events = env
+    engine.new_case("stalled", "open")
+    monkeypatch.setattr(engine_mod, "PERSIST_WAIT_SECONDS", 0.2)
+    answer = threading.Event()
+    real = Case.write_state
+    written_on = []
+
+    def stalled(self, raw, messages):
+        written_on.append(threading.current_thread())
+        answer.wait(30)
+        real(self, raw, messages)
+    monkeypatch.setattr(Case, "write_state", stalled)
+    try:
+        engine.hypotheses = [{"id": "H1", "text": "first"}]
+        started = time.monotonic()
+        engine._persist()                                    # waited for a short while only
+        assert time.monotonic() - started < 1
+        assert any("isn't answering" in e.get("text", "") for e in events if e["type"] == "toast")
+        for n in (2, 3):
+            engine.hypotheses = [{"id": "H1", "text": f"change {n}"}]
+            started = time.monotonic()
+            engine._persist()                                # not waited for at all while it is stuck
+            assert time.monotonic() - started < 0.1
+        assert threading.current_thread() not in written_on
+    finally:
+        answer.set()
+    assert engine._state_writer.idle(5)
+    state = json.loads((engine.case.dir / "state.json").read_text())
+    assert state["hypotheses"][0]["text"] == "change 3", "the newest written once the folder answers"
+    assert len(written_on) == 2, "the one in between dropped for it"

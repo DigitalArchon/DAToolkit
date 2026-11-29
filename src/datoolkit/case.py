@@ -232,11 +232,22 @@ class Case:
         runbooks are in its AI's context (id, score, matched terms; search.reload_hits). The
         state.json before this one is kept as state.json.bak (load_backup), and the number of
         messages goes into case.json when it has changed (list_all)."""
-        _write_state(self.dir / "state.json", {"version": 2, "conv": conv, "chat": chat, "queue": queue,
-                                               "hypotheses": hypotheses or [], "compactions": compactions or [],
-                                               "last_usage": last_usage, "similar": similar or []})
-        if self.messages != len(chat):
-            self.messages = len(chat)
+        self.write_state(self.state_bytes(conv, chat, queue, hypotheses, compactions, last_usage, similar), len(chat))
+
+    @staticmethod
+    def state_bytes(conv: list[dict], chat: list[dict], queue: list[dict], hypotheses: list[dict] | None = None,
+                    compactions: list[dict] | None = None, last_usage: dict | None = None,
+                    similar: list[dict] | None = None) -> bytes:
+        """state.json's bytes for what is in memory now (save_state: made where that is, the event loop)."""
+        return _json_bytes({"version": 2, "conv": conv, "chat": chat, "queue": queue, "hypotheses": hypotheses or [],
+                            "compactions": compactions or [], "last_usage": last_usage, "similar": similar or []})
+
+    def write_state(self, raw: bytes, messages: int) -> None:
+        """state.json as `raw` (state_bytes), its number of messages into case.json when it has changed:
+        only files, so it may be written on a thread of its own (Engine._persist)."""
+        _write_raw_state(self.dir / "state.json", raw)
+        if self.messages != messages:
+            self.messages = messages
             self.write_meta()
 
     def load_state(self) -> dict | None:
@@ -415,7 +426,10 @@ def _write_json(path: Path, data: dict) -> None:
 def _write_state(path: Path, data: dict) -> None:
     """state.json, with the one it replaces kept beside it as state.json.bak: a state.json that
     can't be read made its case unopenable, and the conversation in it was lost."""
-    raw = _json_bytes(data)
+    _write_raw_state(path, _json_bytes(data))
+
+
+def _write_raw_state(path: Path, raw: bytes) -> None:
     _keep_previous(path)
     write_atomic(path, raw)
 
