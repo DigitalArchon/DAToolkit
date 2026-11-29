@@ -324,16 +324,37 @@ def _on_disk(path: Path) -> bytes | None:
         return None
 
 
+# How long a save waits for another DA Toolkit's save of the same file to end (_one_writer): one
+# takes milliseconds, so one that takes longer has stopped answering
+WRITER_SECONDS = 2.0
+
+
 @contextmanager
 def _one_writer(path: Path):
     """One DA Toolkit at a time between comparing the file with what was read and writing over
-    it: a lock (flock) on a file beside it, which the system drops if the holder dies."""
+    it: a lock (flock) on a file beside it, which the system drops if the holder dies. Waited for
+    WRITER_SECONDS at most (a save runs on the event loop): then ChangedElsewhere, and nothing is
+    written. Until Nov 2026 the wait had no limit, and another DA Toolkit that had stopped answering
+    while it held the lock froze this one's window at its next save."""
     fd = None
     try:
         fd = os.open(path.with_name(f".{path.name}.lock"), os.O_RDWR | os.O_CREAT, 0o600)
-        fcntl.flock(fd, fcntl.LOCK_EX)
     except OSError:
-        pass                            # no lock to be had here (a read-only directory, a file system without them)
+        pass                            # no lock to be had here (a read-only directory)
+    if fd is not None:
+        end = time.monotonic() + WRITER_SECONDS
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= end:
+                    os.close(fd)
+                    raise ChangedElsewhere(f"{path.name} is being written by another DA Toolkit, which hasn't "
+                                           f"finished in {WRITER_SECONDS:g} seconds") from None
+                time.sleep(0.02)
+            except OSError:
+                break                   # a file system without locks: as if this were the only one
     try:
         yield
     finally:

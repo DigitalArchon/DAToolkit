@@ -119,3 +119,28 @@ async def test_a_case_that_cant_be_opened_is_not_left_held(two):
     assert b.delete_cases([broken.id])["deleted"] == [broken.id]     # not held by the one that failed to open it
     with pytest.raises(UserError, match="open in another DA Toolkit"):
         b.open_case(a.case.id)                                       # which still holds its own
+
+
+def test_a_save_doesnt_wait_for_good_on_another_da_toolkit_that_holds_the_file(tmp_path, monkeypatch):
+    """The lock between two DA Toolkits' saves of config.toml was waited for with no limit, on the
+    event loop: one that had stopped answering while it held it froze the other's window."""
+    import fcntl
+    import os
+    import time
+
+    from datoolkit import config as config_mod
+
+    monkeypatch.setattr(config_mod, "WRITER_SECONDS", 0.3)
+    path = tmp_path / "config.toml"
+    cfg = config_mod.load(path)
+    held = os.open(tmp_path / ".config.toml.lock", os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(held, fcntl.LOCK_EX)                 # the other one's save, which doesn't end
+    try:
+        started = time.monotonic()
+        with pytest.raises(config_mod.ChangedElsewhere, match="hasn't finished in 0.3 seconds"):
+            config_mod.save(cfg, path)
+        assert time.monotonic() - started < 2 and not path.exists()
+    finally:
+        os.close(held)
+    config_mod.save(cfg, path)                       # once it is let go of, saved as before
+    assert path.exists()
