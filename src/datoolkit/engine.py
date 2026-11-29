@@ -26,7 +26,7 @@ from urllib.parse import unquote_plus, urlparse
 
 from . import config as config_mod
 from . import creds, recipes, search, tools_cache
-from .offloop import on_own_thread
+from .offloop import TimedOut, on_own_thread
 from . import export as export_mod
 from .case import SENSITIVITIES, Case, _slug, clean_text, fence, utf8
 from .config import Config, Host, Provider, data_dir, private_dir
@@ -70,6 +70,9 @@ SECRET_RETRY_SECONDS = 30
 # A provider's key read off the event loop for a request about to be made is taken from there for
 # this long (_key_off_loop): the request is built on the loop, which never waits on the keyring
 KEY_READ_SECONDS = 10
+# How long the case's files are given to be read (its timeline, a transcript, a full export, the
+# search of past cases), off the event loop, before the page is told they didn't answer
+CASE_READ_SECONDS = 30
 # How long the secrets looked up as the app starts wait for a keyring that didn't answer at first
 # (one being unlocked, a KWallet still starting) before they are left to be asked for when needed
 WARM_WAIT_SECONDS = 120
@@ -4078,10 +4081,36 @@ class Engine:
 
     # ---------------------------------------------------------------- timeline
 
+    async def _case_read(self, fn, *args):
+        """fn(*args), a read of the case's files (events.jsonl, the transcripts, every case's
+        state.json), off the event loop and given CASE_READ_SECONDS: until Nov 2026 each was read
+        whole on the loop, which a case folder on a share that had gone held up for good."""
+        try:
+            return await on_own_thread(fn, *args, seconds=CASE_READ_SECONDS, name="datoolkit-case-read")
+        except TimedOut:
+            raise UserError(f"The case's files didn't answer within {CASE_READ_SECONDS} seconds. Is DA Toolkit's data "
+                            "folder on a network share that has gone?") from None
+
+    async def read_timeline(self) -> dict:
+        """timeline(), its files read off the event loop (_case_read)."""
+        case = self._need_case()
+        found = await self._case_read(self._timeline_of, case.dir)
+        return {"case": case.to_dict(), **found}
+
+    async def read_transcript(self, sid: str, upto: int | None = None) -> str:
+        """transcript_text(), read off the event loop (_case_read)."""
+        return await self._case_read(self._transcript_of, self._need_case().transcript_file(sid), upto)
+
     def timeline(self) -> dict:
         case = self._need_case()
+        return {"case": case.to_dict(), **self._timeline_of(case.dir)}
+
+    @staticmethod
+    def _timeline_of(folder: Path) -> dict:
+        """The events and the terminals' times kept in a case folder (no engine state: read on a
+        thread of its own by read_timeline)."""
         events = []
-        for line in (case.dir / "events.jsonl").read_text(encoding="utf-8").splitlines():
+        for line in (folder / "events.jsonl").read_text(encoding="utf-8").splitlines():
             try:
                 e = json.loads(line)
             except ValueError:
@@ -4124,7 +4153,7 @@ class Engine:
             if text:
                 events.append({"ts": e.get("ts"), "kind": ev, "text": text()})
         sessions = {}
-        for f in case.dir.glob("term-*.log.times"):
+        for f in folder.glob("term-*.log.times"):
             sid = f.name[len("term-"):-len(".log.times")]
             times = []
             for line in f.read_text(encoding="utf-8").splitlines():
@@ -4134,17 +4163,24 @@ class Engine:
                 except ValueError:
                     continue
             sessions[sid] = times
-        return {"case": case.to_dict(), "events": events, "sessions": sessions}
+        return {"events": events, "sessions": sessions}
 
     def transcript_text(self, sid: str, upto: int | None = None) -> str:
-        case = self._need_case()
-        path = case.transcript_file(sid)
+        return self._transcript_of(self._need_case().transcript_file(sid), upto)
+
+    @staticmethod
+    def _transcript_of(path: Path, upto: int | None = None) -> str:
         if not path.exists():
             return ""
         data = path.read_bytes()
         if upto is not None:
             data = data[:max(0, upto)]
         return data.decode("utf-8", errors="replace")
+
+    async def search_cases(self, query: str) -> list[dict]:
+        """The technician's search of past cases: every case's state.json read, off the event
+        loop (_case_read)."""
+        return await self._case_read(lambda: search.search(query, exclude_id=self.case.id if self.case else "", limit=10))
 
     def case_file(self, name: str) -> Path:
         case = self._need_case()
@@ -5798,7 +5834,11 @@ class Engine:
                 "content": path.read_text(encoding="utf-8")}
 
     def _requests(self) -> list[dict]:
-        path = self.case.dir / "requests.jsonl"
+        return self._requests_in(self.case.dir)
+
+    @staticmethod
+    def _requests_in(folder: Path) -> list[dict]:
+        path = folder / "requests.jsonl"
         out = []
         if path.exists():
             for line in path.read_text(encoding="utf-8").splitlines():
@@ -5811,14 +5851,37 @@ class Engine:
     def export_full(self, include_terminals: bool = False) -> tuple[str, bytes]:
         """(file name, ZIP bytes): every model request with its prompt, reasoning and reply,
         the images the model received, and the raw case data. See export.py."""
-        case = self._need_case()
-        md = case.export_markdown(self.chat, self.queue.to_list(), self.hypotheses).read_text(encoding="utf-8")
-        requests_ = self._requests()
-        data = export_mod.build_zip(case.to_dict() | {"id": case.id}, case.dir, requests_,
-                                    self.scrub_messages(self.conv), self.chat, self.queue.to_list(),
-                                    self.hypotheses, self._system_prompt(), md, include_terminals)
+        case, parts = self._export_parts(include_terminals)
+        data, requests_ = self._export_zip(case, *parts)
         self.log("exported_full", requests=len(requests_), terminals=include_terminals, bytes=len(data))
         return f"{case.id}-full-export.zip", data
+
+    async def build_full_export(self, include_terminals: bool = False) -> tuple[str, bytes]:
+        """export_full(), its files read and its ZIP built off the event loop (_case_read): what
+        is in memory is taken on the loop, as it is now. Until Nov 2026 the whole export, the
+        terminals' transcripts among it, was read and compressed on the loop."""
+        case, parts = self._export_parts(include_terminals)
+        data, requests_ = await self._case_read(self._export_zip, case, *parts)
+        self.log("exported_full", requests=len(requests_), terminals=include_terminals, bytes=len(data))
+        return f"{case.id}-full-export.zip", data
+
+    def _export_parts(self, include_terminals: bool) -> tuple[Case, tuple]:
+        """What a full export takes from memory, copied as it is now (on the event loop)."""
+        case = self._need_case()
+        chat, queue = copy.deepcopy(self.chat), self.queue.to_list()
+        return case, (chat, queue, copy.deepcopy(self.hypotheses), self.scrub_messages(self.conv),
+                      self._system_prompt(), include_terminals)
+
+    @staticmethod
+    def _export_zip(case: Case, chat: list, queue: list, hypotheses: list, conv: list, system: str,
+                    include_terminals: bool) -> tuple[bytes, list[dict]]:
+        """The full export's ZIP, from the case's files and what was taken from memory (no engine
+        state: built on a thread of its own by build_full_export)."""
+        md = case.export_markdown(chat, queue, hypotheses).read_text(encoding="utf-8")
+        requests_ = Engine._requests_in(case.dir)
+        data = export_mod.build_zip(case.to_dict() | {"id": case.id}, case.dir, requests_, conv, chat, queue,
+                                    hypotheses, system, md, include_terminals)
+        return data, requests_
 
     def _transcript_for_model(self) -> str:
         """The conversation as a write-up is made from it. What DA Toolkit put in the technician's

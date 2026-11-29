@@ -13,7 +13,7 @@ from fastapi import FastAPI
 
 from datoolkit import recipes, search, tools_cache
 from datoolkit.config import Host, Provider
-from datoolkit.engine import UserError
+from datoolkit.engine import Engine, UserError
 from datoolkit.llm.training import TrainingClient, scenarios
 from datoolkit.replay import replay_case
 from datoolkit.safety import watch
@@ -682,8 +682,49 @@ async def test_context_view_drop_timeline_and_photo(env):  # noqa: F811
     assert sid in tl["sessions"] and tl["sessions"][sid] and tl["sessions"][sid][-1][1] > 0
     full = engine.transcript_text(sid)
     assert "TL-1" in full and engine.transcript_text(sid, upto=3) == full[:3]
+    # what the page asks for, read off the event loop: the same
+    assert await engine.read_timeline() == engine.timeline()
+    assert await engine.read_transcript(sid, 3) == full[:3]
     with pytest.raises(UserError):
         engine.send("x", images=["data:text/plain;base64,aGk="])
+
+
+async def test_the_case_files_the_page_asks_for_are_read_off_the_event_loop(env, monkeypatch):  # noqa: F811
+    """The timeline (events.jsonl and every terminal's times), a terminal's transcript, the full
+    export's ZIP and the search of past cases (every case's state.json) were read whole on the event
+    loop: a case folder on a share that had gone held up the window and every terminal for good."""
+    import threading
+    import time
+
+    from datoolkit import engine as engine_mod
+
+    engine, _, _ = env
+    engine.new_case("files", "open")
+    loop_thread = threading.current_thread()
+    seen = []
+    for name in ("_timeline_of", "_transcript_of", "_export_zip"):
+        real = getattr(Engine, name)
+        monkeypatch.setattr(Engine, name, staticmethod(
+            lambda *a, _real=real: seen.append(threading.current_thread()) or _real(*a)))
+    real_search = search.search
+    monkeypatch.setattr(search, "search", lambda *a, **k: seen.append(threading.current_thread()) or real_search(*a, **k))
+    await engine.read_timeline()
+    await engine.read_transcript("nope")
+    name, data = await engine.build_full_export()
+    assert data.startswith(b"PK") and name.endswith("-full-export.zip")
+    await engine.search_cases("anything")
+    assert len(seen) == 4 and loop_thread not in seen
+    # a read that doesn't come back is given CASE_READ_SECONDS, and the loop goes on meanwhile
+    monkeypatch.setattr(engine_mod, "CASE_READ_SECONDS", 0.3)
+    monkeypatch.setattr(Engine, "_timeline_of", staticmethod(lambda folder: time.sleep(30)))
+    reading = asyncio.create_task(engine.read_timeline())
+    ticks = 0
+    while not reading.done():
+        await asyncio.sleep(0.02)
+        ticks += 1
+    assert ticks >= 5
+    with pytest.raises(UserError, match="didn't answer within 0.3 seconds"):
+        await reading
 
 
 # ---------------------------------------------------------------- training provider

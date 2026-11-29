@@ -866,11 +866,11 @@ def create_app(token: str, make_engine: Callable[[Callable[[dict], None]], Engin
 
     @app.get("/api/case/timeline")
     async def timeline(e: Engine = Depends(auth)):
-        return e.timeline()
+        return await e.read_timeline()
 
     @app.get("/api/case/transcript")
     async def transcript(sid: str, upto: int | None = None, e: Engine = Depends(auth)):
-        return {"text": e.transcript_text(sid, upto)}
+        return {"text": await e.read_transcript(sid, upto)}
 
     @app.get("/api/case/file/{name}")
     async def case_file(name: str, e: Engine = Depends(auth)):
@@ -878,9 +878,7 @@ def create_app(token: str, make_engine: Callable[[Callable[[dict], None]], Engin
 
     @app.get("/api/search")
     async def search_cases(q: str, e: Engine = Depends(auth)):
-        from ..search import search
-
-        hits = search(q, exclude_id=e.case.id if e.case else "", limit=10)
+        hits = await e.search_cases(q)
         return {"cases": [{k: v for k, v in h.items() if k != "runbook"} | {"runbook_preview": h["runbook"][:600]} for h in hits]}
 
     @app.get("/api/training/scenarios")
@@ -910,7 +908,7 @@ def create_app(token: str, make_engine: Callable[[Callable[[dict], None]], Engin
 
     @app.get("/api/export/full")
     async def export_full(terminals: bool = False, e: Engine = Depends(auth)):
-        name, data = e.export_full(terminals)
+        name, data = await e.build_full_export(terminals)
         return Response(data, media_type="application/zip",
                         headers={"Content-Disposition": f'attachment; filename="{name}"', "Cache-Control": "no-store"})
 
