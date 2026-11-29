@@ -562,10 +562,9 @@ class Engine:
         for, on that thread, up to WARM_WAIT_SECONDS. What was learned meanwhile on the loop (a
         secret saved, a lookup made) stands over what this brings."""
         wanted = [("provider", p.name) for p in self.cfg.providers] + [("host", h.name) for h in self.cfg.hosts]
-        if not wanted:
-            return
 
         def look() -> dict[tuple[str, str], bool]:
+            creds.backend_error()        # the keyring's backend found here, not by the window's first state
             found: dict[tuple[str, str], bool] = {}
             for attempt in range(2):
                 for key in wanted:
@@ -626,7 +625,7 @@ class Engine:
 
     def snapshot(self) -> dict:
         return {
-            "keyring_error": creds.backend_error(),
+            "keyring_error": creds.backend_error(wait=False),     # not behind a call under way (creds.py)
             "ui_notice": self.ui_notice,
             "config": self._config_view(),
             "active_tier": self.active_tier(),

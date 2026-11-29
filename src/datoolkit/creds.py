@@ -115,19 +115,34 @@ def wait_answering(timeout: float) -> bool:
     return _idle.wait(timeout) or answering()
 
 
-def backend_error() -> str | None:
-    """Return a human-readable problem if no usable keyring backend exists."""
+_said: list[str | None] = [None]        # what backend_error last found
+
+
+def backend_error(wait: bool = True) -> str | None:
+    """Return a human-readable problem if no usable keyring backend exists. With `wait` False
+    (the window's state, made on the event loop), what it last found while another call is with
+    the keyring, rather than waiting behind that call."""
+    with _lock:
+        busy = _current is not None
+        stuck = busy and _current.given_up
+    if stuck:
+        return f"The keyring didn't answer within {ANSWER_SECONDS:g} seconds: it may be locked, waiting for its password."
+    if busy and not wait:
+        return _said[0]
     try:
         backend = _call(keyring.get_keyring)
     except NotAnswering:
         return f"The keyring didn't answer within {ANSWER_SECONDS:g} seconds: it may be locked, waiting for its password."
     except Exception as e:  # noqa: BLE001 - any backend failure is reportable
-        return f"Keyring unavailable: {e}"
+        _said[0] = f"Keyring unavailable: {e}"
+        return _said[0]
     if getattr(backend, "priority", 0) < 1:
-        return (
+        _said[0] = (
             f"No secure keyring backend available ({type(backend).__name__}). "
             "Install and unlock a Secret Service provider such as gnome-keyring or KWallet."
         )
+        return _said[0]
+    _said[0] = None
     return None
 
 

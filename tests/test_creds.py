@@ -280,6 +280,22 @@ def test_a_call_given_up_before_the_keyring_got_to_it_is_never_made(unanswering)
     assert unanswering.asked == [("get", "provider:A")] and unanswering.store == {}, "not stored late"
 
 
+def test_the_windows_state_doesnt_wait_behind_a_keyring_call_under_way(unanswering, monkeypatch):
+    """The window's state asked for the keyring's backend on the event loop, behind whatever call
+    was with the keyring then (the start's own lookups among them)."""
+    monkeypatch.setattr(creds, "ANSWER_SECONDS", 1.5)
+    monkeypatch.setattr(creds, "_said", [None])        # a keyring found fine the last time it was asked
+    asking = threading.Thread(target=lambda: pytest.raises(creds.NotAnswering, creds.get_secret, "provider", "A"))
+    asking.start()
+    while not unanswering.asked:
+        time.sleep(0.01)
+    started = time.monotonic()
+    assert creds.backend_error(wait=False) is None, "what it last found"
+    assert time.monotonic() - started < 0.1
+    asking.join()
+    assert "didn't answer" in creds.backend_error(wait=False)
+
+
 async def test_the_window_isnt_held_up_by_a_keyring_that_doesnt_answer(unanswering, tmp_path):
     """The window's state (and each event socket's first message) asked the keyring about every
     provider and host, on the event loop, every time: a keyring that never answered froze it all."""
