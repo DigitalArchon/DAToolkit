@@ -222,7 +222,9 @@ container image itself; you pull it once, and it runs exactly the pinned image.
   used (GNOME Keyring, KWallet and the like): with none running but one that writes a plain
   file, nothing is stored and Settings says so. A keyring that can't be used when a provider
   or a host is saved, renamed or deleted (it is locked, or its prompt was dismissed) leaves
-  everything as it was, with a message: nothing is half changed.
+  everything as it was, with a message: nothing is half changed. One that doesn't answer within
+  two seconds counts as locked; an address whose password it is known to hold is still written
+  to `config.toml` without the password then.
 - **`config.toml` holds no secrets**, with one exception. A user name and password written
   into an address (`https://user:pass@host/v1`) go to the keyring, and the file has the address
   without them; they are put back only for that same address, so editing the file to point at

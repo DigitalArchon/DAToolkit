@@ -44,6 +44,10 @@ A gated AI diagnostic console for Linux. You describe a problem; the AI proposes
 - **A record of the case**: an audit log, terminal transcripts, a Markdown export and
   AI-written ticket summaries, client updates and runbooks.
 - Secrets live in the OS keyring (GNOME Keyring / KWallet), never in config files.
+- **It never freezes waiting for something.** A keyring that doesn't answer, a network share
+  that has gone, a program or a server that never replies: each is given a short limit, Stop
+  and Cancel give control back at once, and Quit always ends the app. See
+  [when something doesn't answer](MANUAL.md#when-something-doesnt-answer).
 
 ## Who it's for
 

@@ -15,6 +15,7 @@ This is the full reference. For what DA Toolkit is and how to install it, see th
 - [Model tiers and end-to-end encryption](#model-tiers-and-end-to-end-encryption)
 - [SSH, WinRM, RDP and windows](#ssh-winrm-rdp-and-windows)
 - [Where things are stored](#where-things-are-stored)
+- [When something doesn't answer](#when-something-doesnt-answer)
 - [Untrusted output](#untrusted-output)
 - [Security and privacy](docs/security-and-privacy.md), a document of its own: what leaves this
   computer, every service DA Toolkit contacts, and its limits
@@ -34,7 +35,9 @@ the app's token, since what a browser is opened with is on its command line for 
 the computer to read: the page exchanges the code once, within two minutes, for the token, and
 only a program of yours can. The address printed to open by hand carries the token after a
 `#`, which the browser never sends. In the browser, use **Quit** in the top bar to end
-DA Toolkit: closing the tab leaves it running. If the page loses its connection to DA Toolkit, a
+DA Toolkit: closing the tab leaves it running. Quit, Ctrl+C in its terminal, SIGTERM and a
+logout's SIGHUP end it within ten seconds whatever it is waiting on, and a second Ctrl+C at once
+(see [When something doesn't answer](#when-something-doesnt-answer)). If the page loses its connection to DA Toolkit, a
 banner says so until it is back: what is shown may be out of date, and nothing can be run or
 sent meanwhile. A page left open from an earlier start says that its access token was refused:
 close it and open DA Toolkit again. Nothing dropped on the app window replaces the
@@ -616,6 +619,8 @@ shows.
   - Ticket summary, client update and runbook have **Save as…** next to Copy. The model that
     writes them is told which messages were DA Toolkit's own notes and not your words, and,
     where exchanges were removed or compacted, that what it reads is not the whole case.
+    Closing the dialog while the AI is still writing stops it, and nothing it writes after that
+    is saved in the case folder. A write-up, like a second opinion, is given ten minutes in all.
 - **Context ▾ → Timeline replay** plays the case back: events on the left, the terminal
   transcript on the right, on one slider.
 - **Context ▾ → What the AI knows** shows the exact context the model gets next turn, with a
@@ -743,7 +748,10 @@ matches" or "MISMATCH: the file is not the one in the tool cache; do not run it"
 command ends by printing `True` or `False` for the same comparison. The tool's file name is
 passed as data to whichever shell reads it, so a space or a `$(…)` in it does nothing; a name
 no command can carry safely (a control character; for a Windows host over SSH also `"`, `$`,
-a backtick, `%` or `!`) is refused with a message to rename the file.
+a backtick, `%` or `!`) is refused with a message to rename the file. A tool added from a
+network share is copied and hashed in one pass; if the share stops answering for ten seconds the
+copy is let go of and nothing is added. A cached tool's file is hashed again only once it has
+changed.
 
 ### Training provider
 
@@ -793,7 +801,9 @@ learned or set for it (its models' details and context windows, its place as rev
 helper or research model, its recent models), so a provider added later under the same name
 starts with nothing. When the keyring can't be used (it is locked, or its unlock prompt was
 dismissed), saving, renaming or deleting a provider or a host is refused and nothing is
-changed.
+changed. A keyring that doesn't answer within two seconds (a locked one waiting for its
+password with nobody to type it, a Secret Service that has hung) counts as locked: the app goes
+on without what it holds, and asks it again once it answers.
 
 | Add… | Address | Speaks | What it brings |
 |---|---|---|---|
@@ -1311,7 +1321,8 @@ fetched is in the case's audit log and timeline: the host, the session's id and 
 ## SSH, WinRM, RDP and windows
 
 - **SSH** uses your system `ssh`, so `~/.ssh/config`, keys, the agent, jump hosts and
-  known_hosts all work.
+  known_hosts all work. A host that doesn't answer is given up on after ten seconds
+  (`ConnectTimeout=10`), unless the host's own options set a `ConnectTimeout`.
   - Password and host-key prompts appear as dialogs. A saved password is supplied once per
     session; if it's rejected, you're asked. A prompt is taken off the screen at once when the
     program that asked has gone (ssh gave up, or its session was closed).
@@ -1584,6 +1595,33 @@ not sent yet), `requests.jsonl` (every model request as it was sent: prompt, mes
 reasoning, reply),
 `img-N.png/jpg` (images as sent), `term-<session>.log` (transcripts), `transcript.md` and
 `ticket-summary.md` (exports).
+
+## When something doesn't answer
+
+DA Toolkit never freezes waiting for something, and you stay in control: nothing that can wait
+runs where the window, the terminals and the phone are served (the local server's event loop)
+without a short limit, and every wait has one.
+
+| What | Its limit | Then |
+|---|---|---|
+| The keyring (Secret Service) | 2 seconds a call | counted as locked; while that call still waits, the next ones fail at once |
+| A file on a network share (a tool added, a file saved with **Save as…**) | 10 seconds without progress | let go of, and said; a large file on a slow share still goes through |
+| The case folder (timeline, a transcript, the exports, the case list, the search of past cases) | 30 seconds | said; the window goes on meanwhile |
+| The case's state, written after every change | 1 second | the app goes on, says once that the folder isn't answering, and writes the newest state when it does |
+| An SSH host's connection | 10 seconds | ssh gives up (a `ConnectTimeout` of the host's own wins) |
+| Programs run for an answer (podman or docker for guacd, `ssh -G`, `apt-cache`) | each its own, 5 to 60 seconds | killed, and given 2 seconds more to go before they are let go of |
+| Another DA Toolkit's turn with guacd's container | 30 seconds | said; the container is left to the other |
+| Another DA Toolkit's save of `config.toml` | 2 seconds | the save is refused, nothing written |
+| A write-up, a second opinion, an image's description | 10 minutes in all | stopped, and said |
+| A provider's model list | 1 minute | said |
+| An attestation (Private Mode, Tinfoil, a TEE model) | 3 minutes | refused: nothing is sent |
+| The local server's start | 30 seconds | the app ends, saying so |
+| Quit, or a signal, in the browser | 10 seconds | the app ends whatever is still under way; a second Ctrl+C ends it at once |
+
+**Stop**, **Cancel** and closing a write-up's dialog give control back at once; work that can't
+be ended there (a thread waiting on a share that has gone) is let go of, and nothing it brings
+later is used or saved. Quitting always ends the app: what is still running is left behind as
+the process ends.
 
 ## Untrusted output
 
