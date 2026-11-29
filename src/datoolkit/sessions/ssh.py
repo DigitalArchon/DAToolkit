@@ -6,11 +6,18 @@ import functools
 import re
 import subprocess
 
+from .. import procs
 from ..config import Host
+
+# How long ssh is given to connect to a host (its TCP connection and the server's first word):
+# without it, a host that is gone took the system's TCP timeout, about two minutes, to fail
+CONNECT_SECONDS = 10
 
 
 def ssh_argv(host: Host) -> list[str]:
     argv = ["ssh", "-o", "ServerAliveInterval=30"]
+    if not any(opt.strip().lower().replace(" ", "").startswith("connecttimeout=") for opt in host.ssh_options):
+        argv += ["-o", f"ConnectTimeout={CONNECT_SECONDS}"]        # one of the host's own options wins
     if host.port:
         argv += ["-p", str(host.port)]
     if host.user:
@@ -39,14 +46,18 @@ def ssh_options(host: Host) -> list[str]:
     return argv
 
 
-def resolved_hostname(host: Host) -> str:
+def resolved_hostname(host: Host) -> str | None:
     """The address ssh connects to for this host after ~/.ssh/config (an alias's HostName),
     lower-cased, or "" when ssh can't say: `ssh -G` prints the settings it would use and
-    connects to nothing. A password prompt names this address, not the alias."""
+    connects to nothing. A password prompt names this address, not the alias. None when ssh
+    didn't answer in time (a Match exec that waits, a config on a share that has gone): that is
+    no answer to keep, where until Nov 2026 it was kept as "" for the session."""
     argv = (["ssh", "-G"] + (["-p", str(host.port)] if host.port else []) + (["-l", host.user] if host.user else [])
             + ssh_options(host) + ["--", host.host])
     try:
-        out = subprocess.run(argv, capture_output=True, text=True, timeout=5).stdout
+        out = procs.run(argv, capture_output=True, text=True, timeout=5, stdin=subprocess.DEVNULL).stdout
+    except subprocess.TimeoutExpired:
+        return None
     except (OSError, subprocess.SubprocessError):
         return ""
     for line in out.splitlines():
@@ -76,18 +87,32 @@ def jump_hosts(jump: str) -> set[str]:
     return set(jump_route(jump))
 
 
-@functools.lru_cache(maxsize=1)
 def marks_server_text() -> bool:
     """Whether this computer's ssh says which server wrote a keyboard-interactive prompt:
     OpenSSH 8.4 and later put "(user@host) " before the server's text. An older one hands the
     text over bare, so a jump host could write a prompt that reads as ssh's own for the target.
-    True where ssh can't be run at all: then nothing prompts."""
+    True where ssh can't be run at all: then nothing prompts. Asked once; but an ssh that didn't
+    answer in time is asked again next time, where until Nov 2026 the True of the moment was kept
+    for the session, and an old ssh's bare prompts taken for marked ones."""
     try:
-        done = subprocess.run(["ssh", "-V"], capture_output=True, text=True, timeout=5)
+        return _marks_server_text()
+    except subprocess.TimeoutExpired:
+        return False                # can't say yet: not the target's own prompt, as with an old ssh
+
+
+@functools.lru_cache(maxsize=1)
+def _marks_server_text() -> bool:
+    try:
+        done = procs.run(["ssh", "-V"], capture_output=True, text=True, timeout=5, stdin=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired:
+        raise                       # not kept (lru_cache keeps no exception)
     except (OSError, subprocess.SubprocessError):
         return True
     version = re.search(r"OpenSSH_(\d+)\.(\d+)", done.stderr + done.stdout)
     return bool(version) and (int(version.group(1)), int(version.group(2))) >= (8, 4)
+
+
+marks_server_text.cache_clear = _marks_server_text.cache_clear
 
 
 def target_label(host: Host) -> str:

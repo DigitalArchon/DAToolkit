@@ -345,16 +345,40 @@ async def test_an_ssh_config_alias_still_gets_its_saved_password(env, monkeypatc
     assert looked_up == ["web01"]                                         # once per host
 
 
+async def test_an_alias_ssh_couldnt_resolve_in_time_is_looked_up_again(env, monkeypatch):
+    """`ssh -G` timing out was kept as "no address" for the session: the alias's saved password was
+    never offered again until DA Toolkit was restarted."""
+    from datoolkit.sessions import ssh as ssh_mod
+    engine, _, events = env
+    engine.new_case("x", "open")
+    engine.cfg.hosts.append(Host("aliased", "ssh", "web01", user="bob", auth="password"))
+    creds.set_secret("host", "aliased", "pw-alias")
+    answers = [None, "10.0.0.5"]
+    monkeypatch.setattr(ssh_mod, "resolved_hostname", lambda host: answers.pop(0))
+    engine.sessions.spawn("aliased", ["/bin/cat"], {}, name="aliased", kind="ssh", host_name="aliased")
+    task = asyncio.create_task(engine._askpass("aliased", "bob@10.0.0.5's password: ", "askpass"))
+    prompt = await prompt_of(events)                 # can't be said to be the host's own: asked
+    engine.answer_prompt(prompt["id"], None)
+    assert await task is None
+    assert await engine._askpass("aliased", "bob@10.0.0.5's password: ", "askpass") == "pw-alias"
+    assert answers == []
+
+
 def test_resolved_hostname_reads_what_ssh_would_use(monkeypatch):
     import subprocess
     from types import SimpleNamespace
 
     from datoolkit.sessions import ssh as ssh_mod
     seen = []
-    monkeypatch.setattr(subprocess, "run", lambda argv, **k: seen.append(argv) or SimpleNamespace(
+    monkeypatch.setattr(ssh_mod.procs, "run", lambda argv, **k: seen.append(argv) or SimpleNamespace(
         stdout="user bob\nhostname 10.0.0.5\nport 22\n"))
     assert ssh_mod.resolved_hostname(Host("a", "ssh", "web01", user="bob", port=2222)) == "10.0.0.5"
     assert seen[0][:2] == ["ssh", "-G"] and seen[0][-2:] == ["--", "web01"] and "2222" in seen[0]
+
+    def slow(argv, **k):
+        raise subprocess.TimeoutExpired(argv, 5)
+    monkeypatch.setattr(ssh_mod.procs, "run", slow)
+    assert ssh_mod.resolved_hostname(Host("a", "ssh", "web01")) is None, "no answer, not an answer of none"
 
 
 async def test_a_notice_from_ssh_is_shown_not_asked(env):
@@ -480,14 +504,27 @@ def test_jump_hosts_and_the_ssh_version(monkeypatch):
     for banner, marks in (("OpenSSH_9.6p1 Ubuntu-3ubuntu13.20, OpenSSL 3.0.13", True), ("OpenSSH_8.4p1", True),
                           ("OpenSSH_8.2p1 Ubuntu-4ubuntu0.13", False), ("OpenSSH_10.0p2", True), ("Dropbear v2024.86", False)):
         ssh_mod.marks_server_text.cache_clear()
-        monkeypatch.setattr(subprocess, "run", lambda argv, banner=banner, **k: SimpleNamespace(stderr=banner + "\n", stdout=""))
+        monkeypatch.setattr(ssh_mod.procs, "run", lambda argv, banner=banner, **k: SimpleNamespace(stderr=banner + "\n", stdout=""))
         assert ssh_mod.marks_server_text() is marks, banner
     ssh_mod.marks_server_text.cache_clear()
 
     def missing(argv, **k):
         raise FileNotFoundError("ssh")
-    monkeypatch.setattr(subprocess, "run", missing)
+    monkeypatch.setattr(ssh_mod.procs, "run", missing)
     assert ssh_mod.marks_server_text() is True          # no ssh: nothing prompts
+    ssh_mod.marks_server_text.cache_clear()
+
+    # an ssh that didn't answer in time: not taken for one that marks prompts, and asked again next time
+    # (its True for "couldn't say" was kept for the session)
+    asked = []
+
+    def slow(argv, **k):
+        asked.append(argv)
+        raise subprocess.TimeoutExpired(argv, 5)
+    monkeypatch.setattr(ssh_mod.procs, "run", slow)
+    assert ssh_mod.marks_server_text() is False and ssh_mod.marks_server_text() is False and len(asked) == 2
+    monkeypatch.setattr(ssh_mod.procs, "run", lambda argv, **k: SimpleNamespace(stderr="OpenSSH_9.6p1\n", stdout=""))
+    assert ssh_mod.marks_server_text() is True
     ssh_mod.marks_server_text.cache_clear()
 
 

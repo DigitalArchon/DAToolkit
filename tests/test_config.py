@@ -95,9 +95,18 @@ def test_ssh_argv():
     assert ["-p", "2222"] == argv[argv.index("-p"):argv.index("-p") + 2]
     assert "-J" in argv and "me@bastion" in argv
     assert "PubkeyAuthentication=no" in argv
-    assert argv.count("-o") == 4
+    assert argv.count("-o") == 5
     k = ssh_argv(Host("s", "ssh", "srv", auth="key", key_file="~/.ssh/id"))
     assert "-i" in k and "IdentitiesOnly=yes" in k
+
+
+def test_ssh_gives_up_on_a_host_that_is_gone_in_seconds():
+    """A host that had gone took ssh the system's TCP timeout to fail, about two minutes, with the
+    terminal saying nothing meanwhile. A ConnectTimeout of the host's own wins."""
+    argv = ssh_argv(Host("r1", "ssh", "10.1.1.1"))
+    assert argv[argv.index("ConnectTimeout=10") - 1] == "-o"
+    own = ssh_argv(Host("r1", "ssh", "10.1.1.1", ssh_options=["ConnectTimeout = 45"]))
+    assert "ConnectTimeout=10" not in own and "ConnectTimeout = 45" in own
 
 
 def test_old_guacd_address_keys_are_ignored():

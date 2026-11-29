@@ -583,8 +583,9 @@ class Engine:
         if self.case:
             self.case.unlock()           # the case is another DA Toolkit's to open from here on
         try:
-            await asyncio.wait_for(asyncio.to_thread(self.guacd.stop), 4)
-        except asyncio.TimeoutError:
+            # on a daemon thread, let go of after 4 seconds (offloop): the container left to stop on its own
+            await on_own_thread(self.guacd.stop, seconds=4, name="datoolkit-guacd-stop")
+        except Exception:  # noqa: BLE001 - not stopped in time, or couldn't be: Quit goes on
             pass
 
     def emit(self, type_: str, **data) -> None:
@@ -2700,7 +2701,8 @@ class Engine:
         try:
             try:
                 if not await self._ensure_guacd():
-                    raise UserError(*guac.install_help())
+                    # asks apt (Ubuntu, Mint): off the event loop, and held to its limit (procs.run)
+                    raise UserError(*await on_own_thread(guac.install_help, name="datoolkit-install-help"))
             except guac.GuacError as e:          # guacd's port is another user's: nothing was sent
                 raise UserError(str(e)) from e
             return await self._open_rdp(host)
@@ -3043,14 +3045,16 @@ class Engine:
             # an alias in ~/.ssh/config: the prompt names its HostName (looked up once per host)
             key = (host.name, host.host, host.port, host.user, host.jump, tuple(host.ssh_options))
             if key not in self._ssh_hostnames:
-                self._ssh_hostnames[key] = await asyncio.to_thread(ssh_mod.resolved_hostname, host)
-            own = named if named == self._ssh_hostnames[key] else own
+                found = await on_own_thread(ssh_mod.resolved_hostname, host, name="datoolkit-ssh-config")
+                if found is not None:        # None: ssh didn't answer, asked again at the next prompt
+                    self._ssh_hostnames[key] = found
+            own = named if named == self._ssh_hostnames.get(key) else own
         other_host = bool(host and named and named != own)
         if host and host.kind == "ssh" and host.jump:
             # Never to a jump host: not one of the same name as the target (another port of one
             # machine), and not through an OpenSSH too old to say which server wrote a prompt.
             other_host = (other_host or named in ssh_mod.jump_hosts(host.jump)
-                          or not await asyncio.to_thread(ssh_mod.marks_server_text))
+                          or not await on_own_thread(ssh_mod.marks_server_text, name="datoolkit-ssh-version"))
         if host and not named:
             # A prompt naming no host in ssh's own form may be the jump host's (OpenSSH before
             # 8.4 names none for keyboard-interactive): with one on the way, the target's

@@ -22,9 +22,11 @@ import pwd
 import shutil
 import subprocess
 import tempfile
+import time
 import uuid as uuid_mod
 from pathlib import Path
 
+from .. import procs
 from ..hostenv import host_env
 
 INTERNAL = ""          # opcode of tunnel-internal instructions (uuid, ping)
@@ -47,6 +49,11 @@ CONTAINER_START_WAIT = 20         # seconds for guacd to answer once the contain
 # running (GuacdContainer): every one with remote desktops through the container holds the first
 # shared, and starting, taking over and removing the container happen one at a time under the second
 USERS_LOCK, TURN_LOCK = "datoolkit-guacd.lock", "datoolkit-guacd.turn.lock"
+# How long an instance waits for another's turn with the container (_turn) before it gives up: the
+# other's commands are each held to their own limit, so one that holds it longer has stopped answering
+TURN_SECONDS = 30
+# How long it waits to share the container with the others (_use), before it goes on as the only one
+SHARE_SECONDS = 5
 GUACD_BINARIES = ("/usr/sbin/guacd", "/usr/bin/guacd", "/usr/local/sbin/guacd")
 # The kernel's tables of TCP sockets, each with its owner's uid: who guacd's port belongs to
 PROC_TABLES = ("/proc/net/tcp", "/proc/net/tcp6")
@@ -79,7 +86,30 @@ def _which(name: str) -> str | None:
 
 
 def _run(argv: list[str], timeout: float = 30) -> subprocess.CompletedProcess:
-    return subprocess.run(argv, capture_output=True, text=True, timeout=timeout, env=host_env())
+    """`argv`, ended at `timeout` and not waited for after (procs.run): subprocess.run killed a
+    container runtime that took too long, then waited for it to go with no limit."""
+    return procs.run(argv, capture_output=True, text=True, timeout=timeout, env=host_env(), stdin=subprocess.DEVNULL)
+
+
+class Busy(GuacError):
+    """Another DA Toolkit's turn with the container didn't end in TURN_SECONDS."""
+
+
+def _flock(fd: int, kind: int, seconds: float) -> bool:
+    """`fd` locked (`kind`: fcntl.LOCK_EX or LOCK_SH), waiting at most `seconds` for whoever holds
+    it; whether it was had. Until Nov 2026 the wait had no limit: an instance whose turn never
+    ended (its runtime stuck) held up every other one's RDP, and its Quit."""
+    end = time.monotonic() + seconds
+    while True:
+        try:
+            fcntl.flock(fd, kind | fcntl.LOCK_NB)
+            return True
+        except BlockingIOError:
+            if time.monotonic() >= end:
+                return False
+            time.sleep(0.05)
+        except OSError:
+            return True             # no locks on this file system: as if it were the only one
 
 
 def container_runtime(which=_which) -> str | None:
@@ -163,11 +193,13 @@ class GuacdContainer:
 
     @contextlib.contextmanager
     def _turn(self):
-        """One instance at a time looks at the container and starts, takes over or removes it."""
+        """One instance at a time looks at the container and starts, takes over or removes it.
+        Busy when another's turn hasn't ended in TURN_SECONDS."""
         fd = self._lock_file(TURN_LOCK)
         try:
-            if fd is not None:
-                fcntl.flock(fd, fcntl.LOCK_EX)
+            if fd is not None and not _flock(fd, fcntl.LOCK_EX, TURN_SECONDS):
+                raise Busy(f"another DA Toolkit has been starting or stopping guacd's container for over "
+                           f"{TURN_SECONDS} seconds, and hasn't finished")
             yield
         finally:
             if fd is not None:
@@ -177,8 +209,9 @@ class GuacdContainer:
         """The container is ours to use from here on (within _turn)."""
         if self._using is None:
             self._using = self._lock_file(USERS_LOCK)
-            if self._using is not None:
-                fcntl.flock(self._using, fcntl.LOCK_SH)
+            if self._using is not None and not _flock(self._using, fcntl.LOCK_SH, SHARE_SECONDS):
+                os.close(self._using)         # held to itself by one that stopped answering: as if the only one
+                self._using = None
         self.runtime = runtime
 
     def _last_user(self) -> bool:
@@ -210,9 +243,12 @@ class GuacdContainer:
         runtime = container_runtime(self._which)
         if not runtime:
             return
-        with self._turn():
-            if self._running(runtime):
-                self._use(runtime)
+        try:
+            with self._turn():
+                if self._running(runtime):
+                    self._use(runtime)
+        except Busy:
+            pass                    # not shared: guacd answers all the same, and is left to the other
 
     def start(self) -> None:
         """Run the container (removing a stopped leftover first). Raises GuacError."""
@@ -241,14 +277,22 @@ class GuacdContainer:
         if not self.runtime:
             return False
         runtime, self.runtime = self.runtime, None
-        with self._turn():
-            if not self._last_user():
-                return False
-            try:   # guacd keeps no state: kill it straight away (--rm removes it)
-                self._run([runtime, "rm", "-f"] + (["-t", "0"] if runtime == "podman" else []) + [CONTAINER], 30)
-            except (OSError, subprocess.SubprocessError):
-                pass
-            return True
+        try:
+            with self._turn():
+                if not self._last_user():
+                    return False
+                try:   # guacd keeps no state: kill it straight away (--rm removes it)
+                    self._run([runtime, "rm", "-f"] + (["-t", "0"] if runtime == "podman" else []) + [CONTAINER], 30)
+                except (OSError, subprocess.SubprocessError):
+                    pass
+                return True
+        except Busy:
+            # another's turn that doesn't end: our share of it let go of (the kernel drops it with
+            # this process anyway), and the container left to whoever is still at it
+            if self._using is not None:
+                os.close(self._using)
+                self._using = None
+            return False
 
 
 async def probe(timeout: float = 3) -> bool:
@@ -273,7 +317,7 @@ async def probe(timeout: float = 3) -> bool:
 def apt_has(package: str, run=_run) -> bool | None:
     """Whether apt can install `package` here (a candidate version), or None without apt."""
     try:
-        r = run(["apt-cache", "policy", package], 15)
+        r = run(["apt-cache", "policy", package], 10)
     except (OSError, subprocess.SubprocessError):
         return None
     m = re.search(r"Candidate:\s*(\S+)", r.stdout or "")

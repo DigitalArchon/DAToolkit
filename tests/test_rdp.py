@@ -796,6 +796,53 @@ def test_without_a_lock_file_an_instance_acts_as_the_only_one(tmp_path):
     assert c.stop() is True and not rt.running
 
 
+def test_a_container_runtime_that_doesnt_end_when_killed_isnt_waited_for(monkeypatch):
+    """subprocess.run's timeout killed podman or docker, then waited for it to go with no limit: one
+    stuck on its storage kept the RDP open, and Quit, waiting for good (procs.run)."""
+    import subprocess
+    import time
+
+    from datoolkit import procs
+
+    monkeypatch.setattr(procs, "END_SECONDS", 0.3)
+    stuck = []
+    monkeypatch.setattr(subprocess.Popen, "kill", lambda self: stuck.append(self))     # as one in an uninterruptible wait
+    started = time.monotonic()
+    try:
+        with pytest.raises(subprocess.TimeoutExpired):
+            guac._run(["sleep", "30"], 0.2)
+        assert time.monotonic() - started < 3 and stuck
+    finally:
+        for proc in stuck:
+            proc.terminate()
+            proc.wait(5)
+
+
+def test_another_da_toolkits_turn_with_the_container_is_waited_for_a_while_only(tmp_path, monkeypatch):
+    """The turn's lock was waited for with no limit: an instance whose turn never ended held up every
+    other one's remote desktops, and its Quit."""
+    import fcntl
+    import os
+    import time
+
+    monkeypatch.setattr(guac, "TURN_SECONDS", 0.3)
+    rt = FakeRuntime()
+    c = guac.GuacdContainer(rt.which, rt.run)
+    c.start()
+    held = os.open(tmp_path / "run" / guac.TURN_LOCK, os.O_RDWR)
+    fcntl.flock(held, fcntl.LOCK_EX)                     # another DA Toolkit's turn, which doesn't end
+    try:
+        started = time.monotonic()
+        assert c.stop() is False and c._using is None    # left to the other: nothing removed
+        other = guac.GuacdContainer(rt.which, rt.run)
+        with pytest.raises(guac.GuacError, match="another DA Toolkit has been starting or stopping"):
+            other.start()
+        other.adopt()                                    # guacd answers: used, unshared
+        assert time.monotonic() - started < 3 and rt.running
+    finally:
+        os.close(held)
+
+
 async def test_closing_the_last_rdp_session_leaves_the_container_to_another_da_toolkit(container_env):
     engine, _, rt = container_env
     other = guac.GuacdContainer(rt.which, rt.run)         # a second DA Toolkit, with a desktop of its own open
@@ -1473,3 +1520,21 @@ async def test_extended_nla_is_refused_with_the_reason(env):  # noqa: F811
     with pytest.raises(UserError, match="w11 is set to Extended NLA.*FreeRDP 2.*Settings → Hosts"):
         await engine._open_rdp(engine.cfg.host("w11"))
     assert not engine.sessions.sessions
+
+
+async def test_what_to_install_for_rdp_is_asked_of_apt_off_the_event_loop(env, monkeypatch):  # noqa: F811
+    """On Ubuntu and Mint, opening a remote desktop without guacd asked apt-cache, for up to 15
+    seconds, on the event loop: the window and every terminal stood still meanwhile."""
+    engine, _, _ = env
+    engine.new_case("x", "open")
+    engine.cfg.hosts.append(Host("dc01", "rdp", "10.99.0.9"))
+
+    async def none_to_start():
+        return False
+    monkeypatch.setattr(engine, "_ensure_guacd", none_to_start)
+    asked_on = []
+    monkeypatch.setattr(guac, "install_help", lambda: asked_on.append(threading.current_thread()) or
+                        ("guacd isn't installed.", ["sudo apt install guacd"]))
+    with pytest.raises(UserError, match="guacd isn't installed"):
+        await engine.open_rdp("dc01")
+    assert asked_on and asked_on[0] is not threading.current_thread()
