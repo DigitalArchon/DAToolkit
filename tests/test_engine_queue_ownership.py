@@ -28,7 +28,7 @@ async def test_the_ai_cannot_withdraw_what_the_technician_queued(env, tmp_path, 
     monkeypatch.setattr(tools_cache, "cache_dir", lambda: tmp_path / "tools")
     src = tmp_path / "probe.sh"
     src.write_text("#!/bin/sh\n")
-    engine.add_tool(str(src), "probe", "linux", run="sh ~/probe.sh")
+    await engine.add_tool(str(src), "probe", "linux", run="sh ~/probe.sh")
     engine.cfg.hosts[0].auth = "agent"
     sess = engine.sessions.sessions[sid]
     kind, host_name = sess.kind, sess.host_name

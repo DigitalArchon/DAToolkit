@@ -17,7 +17,7 @@ from pathlib import Path
 
 import uvicorn
 
-from . import config, coredumps, hostenv, recentguard
+from . import config, coredumps, disk, hostenv, recentguard
 from .engine import Engine
 from .hostenv import put_back, set_for_self
 from .server.app import Launches, create_app, runtime_dir
@@ -92,7 +92,10 @@ class Desktop:
 
     def save_file(self, name: str, data: bytes):
         """Ask where to save `name` and write the bytes there; returns the path, or None if
-        the technician cancelled. Blocks until the dialog closes: call it off the event loop."""
+        the technician cancelled. Blocks until the dialog closes: call it off the event loop.
+        The folder chosen may be on a network share: the file is written by a process of its
+        own, let go of when the share stops answering (disk.write_file, OSError). Until Nov 2026
+        it was written here, and one that had gone kept the request, and Quit, waiting for good."""
         import webview
 
         name = os.path.basename(str(name)) or "export"
@@ -101,7 +104,7 @@ class Desktop:
         if not chosen:
             return None
         path = chosen if isinstance(chosen, str) else chosen[0]
-        config.write_atomic(Path(path), data)      # whole or not at all, this user's alone: it holds the case
+        disk.write_file(Path(path), data)          # whole or not at all, this user's alone: it holds the case
         return path
 
     @staticmethod

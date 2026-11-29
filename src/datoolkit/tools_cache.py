@@ -9,15 +9,16 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import os
 import re
 import shlex
-import shutil
 import tomllib
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 import tomli_w
 
+from . import disk
 from .config import Host, data_dir, private_dir
 from .sessions.ssh import ssh_options
 
@@ -70,29 +71,58 @@ def sha256_of(path: Path) -> str:
 
 
 def add(source: Path, name: str, os_: str, notes: str = "", run: str = "", root: Path | None = None) -> Tool:
-    """Copy a file into the cache and record its hash."""
+    """Copy a file into the cache and record its hash. The file the technician names may be on a
+    network share: it is read, copied and hashed in one pass by a Python of its own (disk.copy_in),
+    which is let go of when the share stops answering (disk.Gone, an OSError). Until Nov 2026 it
+    was looked at, copied and hashed twice on the event loop, which a share that had gone held up
+    for good."""
     root = private_dir(root or cache_dir())
     source = Path(source).expanduser()
-    if not source.is_file():
-        raise FileNotFoundError(f"{source} is not a file")
     if source.name in (_manifest_path(root).name, _manifest_path(root).with_suffix(".tmp").name):
         raise ValueError(f"A tool's file can't be called {source.name}: the cache keeps its list under that name.")
     name = name.strip() or source.stem
     dest = root / source.name
     existing = load(root)
-    # one file per name in the cache: another tool's copy is never replaced by a different file
-    if dest != source and dest.exists() and any(t.file == source.name and t.name != name for t in existing) \
-            and sha256_of(dest) != sha256_of(source):
-        raise ValueError(f"Another tool in the cache already has a file called {source.name}. "
-                         "Rename this file first, or remove that tool.")
-    if dest != source:
-        shutil.copy2(source, dest)
-    tool = Tool(name=name, file=source.name, sha256=sha256_of(dest), os=os_,
-                notes=notes.strip(), run=run.strip(), size=dest.stat().st_size)
+    copied = disk.copy_in(source, root)
+    try:
+        # one file per name in the cache: another tool's copy is never replaced by a different file
+        if dest.exists() and any(t.file == source.name and t.name != name for t in existing) \
+                and _hash(dest) != copied.sha256:
+            raise ValueError(f"Another tool in the cache already has a file called {source.name}. "
+                             "Rename this file first, or remove that tool.")
+        os.replace(copied.tmp, dest)
+    except BaseException:
+        copied.tmp.unlink(missing_ok=True)
+        raise
+    _hashed[str(dest)] = (_stamp(dest), copied.sha256)
+    tool = Tool(name=name, file=source.name, sha256=copied.sha256, os=os_,
+                notes=notes.strip(), run=run.strip(), size=copied.size)
     tools = [t for t in existing if t.name != tool.name]
     tools.append(tool)
     save(tools, root)
     return tool
+
+
+# A cached file's sha256 as last hashed, by its path, with what it looked like then (size, time,
+# inode): a list of the tools hashed every file of the cache again each time (verify), on the event
+# loop. One that changed since, or was replaced, is hashed again.
+_hashed: dict[str, tuple[tuple, str]] = {}
+
+
+def _stamp(path: Path) -> tuple:
+    st = path.stat()
+    return st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino, st.st_dev
+
+
+def _hash(path: Path) -> str:
+    """sha256_of(path), from _hashed while the file is as it was when hashed."""
+    stamp = _stamp(path)
+    kept = _hashed.get(str(path))
+    if kept and kept[0] == stamp:
+        return kept[1]
+    digest = sha256_of(path)
+    _hashed[str(path)] = (stamp, digest)
+    return digest
 
 
 def remove(name: str, root: Path | None = None) -> None:
@@ -111,7 +141,10 @@ def verify(root: Path | None = None) -> list[dict]:
     out = []
     for t in load(root):
         path = root / t.file
-        status = "missing" if not path.exists() else ("ok" if sha256_of(path) == t.sha256 else "HASH MISMATCH")
+        try:
+            status = "ok" if _hash(path) == t.sha256 else "HASH MISMATCH"
+        except FileNotFoundError:
+            status = "missing"
         out.append({**asdict(t), "status": status, "path": str(path)})
     return out
 

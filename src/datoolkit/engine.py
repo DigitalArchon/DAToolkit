@@ -3746,18 +3746,22 @@ class Engine:
 
     # ---------------------------------------------------------------- tool cache
 
-    def list_tools(self) -> list[dict]:
-        return tools_cache.verify()
+    async def list_tools(self) -> list[dict]:
+        """The cached tools, each checked against its hash: off the event loop (a file is hashed
+        again only once it has changed: tools_cache._hash)."""
+        return await on_own_thread(tools_cache.verify, name="datoolkit-tools")
 
-    def add_tool(self, path: str, name: str, os_: str, notes: str = "", run: str = "") -> dict:
+    async def add_tool(self, path: str, name: str, os_: str, notes: str = "", run: str = "") -> dict:
+        """Add the file the technician named to the tool cache: copied and hashed off the event loop,
+        by a process that is let go of if the file's share stops answering (tools_cache.add)."""
         if os_ not in ("windows", "linux", "any"):
             raise UserError("Tool OS must be windows, linux or any.")
         try:
-            t = tools_cache.add(Path(path), name, os_, notes, run)
+            t = await on_own_thread(tools_cache.add, Path(path), name, os_, notes, run, name="datoolkit-tools")
         except (OSError, ValueError) as e:
             raise UserError(str(e)) from e
         self.log("tool_added", name=t.name, sha256=t.sha256)
-        return tools_cache.verify()[-1]
+        return next(v for v in await self.list_tools() if v["name"] == t.name)
 
     def remove_tool(self, name: str) -> None:
         tools_cache.remove(name)

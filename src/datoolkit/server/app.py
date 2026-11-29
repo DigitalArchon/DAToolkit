@@ -533,7 +533,10 @@ def create_app(token: str, make_engine: Callable[[Callable[[dict], None]], Engin
 
         @app.post("/api/desktop/save")
         async def desktop_save(name: str, request: Request, e: Engine = Depends(auth)):
-            return {"path": await asyncio.to_thread(desktop.save_file, name, await request.body())}
+            try:
+                return {"path": await asyncio.to_thread(desktop.save_file, name, await request.body())}
+            except OSError as err:          # can't be written there, or its share stopped answering (disk.Gone)
+                raise UserError(f"{os.path.basename(name) or 'It'} wasn't saved: {err.strerror or err}") from err
 
     if on_quit is not None:
         @app.post("/api/quit")
@@ -817,11 +820,11 @@ def create_app(token: str, make_engine: Callable[[Callable[[dict], None]], Engin
     # tool cache
     @app.get("/api/tools")
     async def tools(e: Engine = Depends(auth)):
-        return {"tools": e.list_tools()}
+        return {"tools": await e.list_tools()}
 
     @app.post("/api/tools")
     async def add_tool(body: dict, e: Engine = Depends(auth)):
-        return e.add_tool(str(body.get("path", "")), str(body.get("name", "")), str(body.get("os", "windows")),
+        return await e.add_tool(str(body.get("path", "")), str(body.get("name", "")), str(body.get("os", "windows")),
                           str(body.get("notes", "")), str(body.get("run", "")))
 
     @app.delete("/api/tools/{name:path}")

@@ -482,7 +482,7 @@ async def test_engine_transfer_tool_needs_local_session(env, tmp_path, monkeypat
     monkeypatch.setattr(tools_cache, "cache_dir", lambda: root)
     src = tmp_path / "t.bin"
     src.write_bytes(b"x" * 10)
-    engine.add_tool(str(src), "T", "linux", run="./t.bin")
+    await engine.add_tool(str(src), "T", "linux", run="./t.bin")
     engine.new_case("t", "open")
     engine.open_session("local")
     sid = engine.sessions.roster()[0]["id"]
