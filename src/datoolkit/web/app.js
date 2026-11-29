@@ -5083,9 +5083,13 @@ async function doExport(act) {
     await guarded(openSimilar);
   } else if (act === "summary" || act === "client" || act === "runbook") {
     const titles = { summary: "Ticket summary", client: "Client update", runbook: "Runbook" };
-    const m = modal({ title: titles[act], wide: true, body: h("div", { class: "muted" }, h("span", { class: "spinner" }), " Asking the AI…"), buttons: [{ label: "Close" }] });
+    // closed before the AI is done, it is stopped: nothing it writes after that is saved
+    let asking = true;
+    const m = modal({ title: titles[act], wide: true, body: h("div", { class: "muted" }, h("span", { class: "spinner" }), " Asking the AI… (closing this stops it)"),
+      buttons: [{ label: "Close" }], onClose: () => { if (asking) api("POST", "/api/export/stop").catch(() => {}); } });
     try {
-      const r = await api("POST", `/api/export/${act}`);
+      const r = await api("POST", `/api/export/${act}`).finally(() => { asking = false; });
+      if (m.closed) return;
       const ta = h("textarea", { rows: 18, value: r.text });
       const file = { summary: "ticket-summary", client: "client-update", runbook: "runbook" }[act];
       const content = m.box.querySelector(".content");

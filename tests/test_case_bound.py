@@ -252,3 +252,63 @@ async def test_the_chat_boxs_draft_stays_with_its_case(env):  # noqa: F811
     assert not (engine.case.dir / "draft.json").exists()
     with pytest.raises(UserError):
         engine.save_draft("../elsewhere", "x", [])
+
+
+# ---------------------------------------------------------------- requests that don't come back
+
+class Unanswered:
+    """A model's server that keeps the connection open and never answers."""
+
+    def __init__(self):
+        self.asked = 0
+
+    async def complete(self, model, messages, params=None):
+        self.asked += 1
+        await asyncio.sleep(3600)
+
+    async def list_models(self):
+        await asyncio.sleep(3600)
+
+
+async def test_a_request_that_isnt_a_turn_is_given_a_time_in_all(env, monkeypatch):  # noqa: F811
+    """A write-up, a second opinion or an image's description was held only to the SDK's limit per
+    read (300 seconds, 600 for Anthropic's): a server that kept the connection open held it for
+    good, with nothing to stop it. And the model list, with the picker waiting on it."""
+    from datoolkit import engine as engine_mod
+
+    engine, fake, _ = env
+    engine.new_case("Slow", "open")
+    engine.select_model("Fake", "anthropic/claude-opus-5.5")
+    fake.responses.append(sse(({"role": "assistant", "content": "Looked."}, "stop")))
+    engine.send("Disk full")
+    await wait_turn(engine)
+    server = Unanswered()
+    monkeypatch.setattr(engine, "_client", lambda prov, model="": server)
+    monkeypatch.setattr(engine_mod, "SIDE_REQUEST_SECONDS", 0.3)
+    monkeypatch.setattr(engine_mod, "MODEL_LIST_SECONDS", 0.3)
+    with pytest.raises(UserError, match="hadn't answered within 0.3 seconds, so the request was stopped"):
+        await asyncio.wait_for(engine.ticket_summary(), 5)
+    assert server.asked == 1 and not (engine.case.dir / "ticket-summary.md").exists()
+    with pytest.raises(UserError, match="hadn't sent its model list within 0.3 seconds"):
+        await asyncio.wait_for(engine.list_models("Fake", refresh=True), 5)
+
+
+async def test_closing_a_write_ups_dialog_stops_it_and_nothing_is_saved(env):  # noqa: F811
+    """Closing the dialog left the write-up running, and its file was written into the case later."""
+    engine, fake, _ = env
+    engine.new_case("Case A", "open")
+    engine.select_model("Fake", "anthropic/claude-opus-5.5")
+    fake.responses.append(sse(({"role": "assistant", "content": "Disk on A is full."}, "stop")))
+    engine.send("Server A disk full")
+    await wait_turn(engine)
+    gate = gated_complete(engine, "SUMMARY")
+    task = asyncio.create_task(engine.ticket_summary())
+    await asyncio.sleep(0.05)
+    assert engine.stop_writeups() == 1
+    with pytest.raises(UserError, match="Stopped: nothing was written"):
+        await asyncio.wait_for(task, 2)
+    gate.set()
+    await asyncio.sleep(0.05)
+    assert not (engine.case.dir / "ticket-summary.md").exists()
+    assert "ticket_summary" not in [e["event"] for e in events_of(engine.case)]
+    assert engine.stop_writeups() == 0

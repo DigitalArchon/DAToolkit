@@ -924,6 +924,11 @@ def create_app(token: str, make_engine: Callable[[Callable[[dict], None]], Engin
     async def export_runbook(e: Engine = Depends(auth)):
         return await e.distill_runbook()
 
+    @app.post("/api/export/stop")
+    async def export_stop(e: Engine = Depends(auth)):
+        """The write-up's dialog was closed before it was done: it is stopped, and nothing written."""
+        return {"stopped": e.stop_writeups()}
+
     @app.post("/api/open-folder")
     async def open_folder(e: Engine = Depends(auth)):
         if not e.case:          # said, as every action that needs a case says it (until Nov 2026 nothing happened)

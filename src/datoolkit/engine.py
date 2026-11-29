@@ -70,6 +70,12 @@ SECRET_RETRY_SECONDS = 30
 # A provider's key read off the event loop for a request about to be made is taken from there for
 # this long (_key_off_loop): the request is built on the loop, which never waits on the keyring
 KEY_READ_SECONDS = 10
+# A request to a model that isn't a turn (a write-up, a second opinion, an image's description)
+# is given this long in all, retries included: the SDKs' own limits are per read (300 s, 600 s),
+# so one that kept sending a little, or a server that kept the connection open, held it for good
+SIDE_REQUEST_SECONDS = 600
+# A provider's model list (and what its models can do) is given this long
+MODEL_LIST_SECONDS = 60
 # How long the case's files are given to be read (its timeline, a transcript, a full export, the
 # search of past cases), off the event loop, before the page is told they didn't answer
 CASE_READ_SECONDS = 30
@@ -284,6 +290,10 @@ def _for_model(command: str, limit: int) -> str:
 # against Windows 11 with guacd 1.3 and the 1.6.0 image, Nov 2026.)
 _NLA_EXT = ("Extended NLA can't connect with any guacd available (they are all built on FreeRDP 2, which "
             "can't speak it); Windows accepts NLA on the same servers: choose NLA.")
+
+class NoReply(TimeoutError):
+    """A request to a model that wasn't answered in the time it is given; it was stopped."""
+
 
 class UserError(Exception):
     """An error to show the technician as-is, with any commands that fix it (shown so they can
@@ -515,6 +525,7 @@ class Engine:
         self._unsaved_said = False      # told once that a choice of model isn't written (_save)
         self._ssh_hostnames: dict[tuple, str] = {}      # a host's settings -> the address ssh resolves them to
         self._review_slots = asyncio.Semaphore(REVIEW_CONCURRENCY)
+        self._writeups: set[asyncio.Future] = set()     # write-ups under way (stop_writeups)
         self._reviewer_attest = asyncio.Lock()          # one attestation of a TEE reviewer, not one per review
 
     # ---------------------------------------------------------------- lifecycle
@@ -577,7 +588,7 @@ class Engine:
             self._changed()
 
     async def stop(self) -> None:
-        for task in (self._turn, self._attest_task, self._helper_attest_task, *self._background):
+        for task in (self._turn, self._attest_task, self._helper_attest_task, *self._background, *self._writeups):
             if task:
                 task.cancel()
         self.sessions.close_all()
@@ -1190,16 +1201,16 @@ class Engine:
                     # models with their prices and efforts, every model Chutes lists (claude.chutes.ai
                     # has no listing of its own)
                     self._secure(prov)
-                    ids, caps = await self._sealed_listing(prov)
+                    ids, caps = await self._listing(self._sealed_listing(prov))
                     self._caps[prov.name] = caps
                     self._caps_failed.pop(prov.name, None)
                     client = None
                 elif isinstance(client := self._client(prov), AnthropicClient):
-                    ids, caps = await client.list_models_detailed()
+                    ids, caps = await self._listing(client.list_models_detailed())
                     if caps:
                         self._caps[prov.name] = caps
                 else:
-                    ids = await client.list_models()
+                    ids = await self._listing(client.list_models())
             except Exception as e:  # noqa: BLE001
                 if not (isinstance(client, AnthropicClient) and not client.official and prov.default_model):
                     raise UserError(f"Could not list models from {netguard.shown(prov.base_url)}: {shown_error(e)}") from e
@@ -1212,7 +1223,7 @@ class Engine:
                 ids = [m for m in ids if not is_private_mode(m)]
             elif offers_private_mode(prov.base_url):
                 try:
-                    ids = sorted(set(ids) | set(await list_private_models(prov.base_url)))
+                    ids = sorted(set(ids) | set(await self._listing(list_private_models(prov.base_url))))
                 except Exception as e:  # noqa: BLE001 - the plain models are still usable
                     self.emit("toast", level="error", text=f"Could not list Private Mode models: {e}")
             self._models[provider_name] = ids
@@ -1276,14 +1287,14 @@ class Engine:
             await self._key_off_loop(prov)
             key = self._provider_key_safe(prov)
             if kind in ("tinfoil", "chutes"):
-                caps = (await self._sealed_listing(prov))[1]
+                caps = (await self._listing(self._sealed_listing(prov)))[1]
             elif kind == "anthropic":
-                caps = (await AnthropicClient(prov.base_url, key, http_client=self._anthropic_http)
-                        .list_models_detailed())[1]
+                caps = (await self._listing(AnthropicClient(prov.base_url, key, http_client=self._anthropic_http)
+                                            .list_models_detailed()))[1]
             elif kind == "openrouter":
-                caps = await capabilities.fetch_openrouter(prov.base_url, key, http=self._caps_http)
+                caps = await self._listing(capabilities.fetch_openrouter(prov.base_url, key, http=self._caps_http))
             else:
-                caps = await capabilities.fetch_nanogpt(prov.base_url, key, http=self._caps_http)
+                caps = await self._listing(capabilities.fetch_nanogpt(prov.base_url, key, http=self._caps_http))
         except Exception as e:  # noqa: BLE001 - models still work; vision is just unknown for now
             caps, error = {}, e
         if not caps:
@@ -1293,6 +1304,14 @@ class Engine:
         self._caps[prov.name] = caps
         self._caps_failed.pop(prov.name, None)
         return True
+
+    @staticmethod
+    async def _listing(work):
+        """A provider's model list, given MODEL_LIST_SECONDS in all: the SDKs' own limits are per read."""
+        try:
+            return await asyncio.wait_for(work, MODEL_LIST_SECONDS)
+        except asyncio.TimeoutError:
+            raise NoReply(f"the provider hadn't sent its model list within {MODEL_LIST_SECONDS} seconds") from None
 
     async def _sealed_listing(self, prov: Provider) -> tuple[list[str], dict[str, dict]]:
         """A Tinfoil or Chutes provider's models and what each does (capabilities.parse's shape, with
@@ -1487,13 +1506,28 @@ class Engine:
             replies.append(result)
             return result.content
 
+        loop = asyncio.get_running_loop()
+        end = loop.time() + SIDE_REQUEST_SECONDS
+
+        async def within(params: dict) -> str:
+            # SIDE_REQUEST_SECONDS in all, a retry included
+            try:
+                return await asyncio.wait_for(once(params), max(1.0, end - loop.time()))
+            except asyncio.TimeoutError:
+                limit = SIDE_REQUEST_SECONDS
+                raise NoReply(f"{model} hadn't answered within "
+                              f"{f'{limit / 60:g} minutes' if limit >= 120 else f'{limit:g} seconds'}, so the request "
+                              "was stopped") from None
+
         params = self._params(prov, model)
         try:
-            return await once(params)
+            return await within(params)
+        except NoReply:
+            raise
         except Exception as e:  # noqa: BLE001
             if not self._learn_unsupported(prov, model, params, e):
                 raise
-            return await once(self._params(prov, model))
+            return await within(self._params(prov, model))
 
     def select_model(self, provider_name: str, model: str) -> None:
         if self.busy:
@@ -5934,8 +5968,32 @@ class Engine:
         return tier
 
     async def _document(self, purpose: str, system_prompt: str, filename: str) -> dict:
-        # Not a turn, so the technician can close the dialog and open another case meanwhile:
-        # everything after the first await goes to the case the write-up is of.
+        """A write-up of the case (ticket summary, client update, runbook), until it is done or
+        stopped (stop_writeups: its dialog closed), when nothing it brings is used or saved. Until
+        Nov 2026 closing the dialog left it running, and its file was written into the case later."""
+        work = asyncio.ensure_future(self._write_up(purpose, system_prompt, filename))
+        self._writeups.add(work)
+        try:
+            return await work
+        except asyncio.CancelledError:
+            current = asyncio.current_task()
+            if work.cancelled() and not (current and current.cancelling()):
+                raise UserError("Stopped: nothing was written.") from None
+            work.cancel()
+            raise
+        finally:
+            self._writeups.discard(work)
+
+    def stop_writeups(self) -> int:
+        """Stop the write-ups under way (their dialogs were closed); how many there were."""
+        running = [t for t in self._writeups if not t.done()]
+        for task in running:
+            task.cancel()
+        return len(running)
+
+    async def _write_up(self, purpose: str, system_prompt: str, filename: str) -> dict:
+        # Not a turn, so the technician can open another case meanwhile: everything after the
+        # first await goes to the case the write-up is of.
         case = self.case
         if not case:
             raise UserError("No case.")

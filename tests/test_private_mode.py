@@ -817,3 +817,35 @@ async def test_the_list_of_private_models_is_never_asked_over_plain_http():
     with pytest.raises(InsecureURL):
         await list_private_models("http://nano-gpt.com/api/v1", http=http)
     assert not asked
+
+
+async def test_an_attestation_that_doesnt_finish_is_given_up_on_and_its_thread_let_go(monkeypatch):
+    """Private Mode's attestation ran on asyncio.to_thread with no limit in all (only the SDK's
+    fetches each had one): a turn waited on it for good, and Quit waited for its worker."""
+    import threading
+    import time
+
+    monkeypatch.setattr(_private_mode, "ATTEST_SECONDS", 0.3)
+    answer = threading.Event()
+    asked = []
+
+    def stuck(relay, cache_secret):
+        asked.append(threading.current_thread())
+        answer.wait(30)
+        raise AssertionError("never used")
+
+    enclave = Enclave(RELAY, verifier=stuck)
+    started = time.monotonic()
+    try:
+        with pytest.raises(PrivateModeError, match="wasn't attested within 0.005 minutes; nothing was sent"):
+            await asyncio.wait_for(enclave.current(), 5)
+        assert time.monotonic() - started < 2 and enclave.attestation is None
+        assert asked and asked[0].daemon, "a thread that doesn't keep the app from ending"
+        # a turn stopped meanwhile stops waiting at once
+        waiting = asyncio.create_task(enclave.current())
+        await asyncio.sleep(0.05)
+        waiting.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(waiting, 1)
+    finally:
+        answer.set()
