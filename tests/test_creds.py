@@ -365,3 +365,181 @@ async def test_what_the_keyring_holds_is_learned_off_the_event_loop_as_the_app_s
     memory_keyring.get_password = not_on_the_loop
     view = engine.snapshot()["config"]
     assert [p["has_key"] for p in view["providers"]] == [True, False] and view["hosts"][0]["has_password"]
+
+
+# ---------------------------------------------------------------- a locked keyring isn't asked to unlock by itself
+
+class PromptingKeyring(KeyringBackend):
+    """keyring's Secret Service backend over a collection that is `locked`: any call then raises the
+    desktop's unlock prompt (`prompts`), which stays up, queued behind the others, after the app has
+    given up on it and quit (KDE Wallet, GNOME Keyring), and waits for its password (`answer`).
+    creds._state, standing in for the Locked property, says what `locked` is (the `prompting`
+    fixture): neither prompts."""
+    priority = 5
+
+    def __init__(self):
+        super().__init__()
+        self.store, self.prompts = {}, []
+        self.locked = True
+        self.answer = threading.Event()
+
+    def _unlock(self, what):
+        if self.locked:
+            self.prompts.append(what)
+            if not self.answer.wait(30):
+                raise keyring.errors.KeyringLocked("Failed to unlock the collection!")
+            self.locked = False
+
+    def get_password(self, service, username):
+        self._unlock(("get", username))
+        return self.store.get((service, username))
+
+    def set_password(self, service, username, password):
+        self._unlock(("set", username))
+        self.store[(service, username)] = password
+
+    def delete_password(self, service, username):
+        self._unlock(("delete", username))
+        if self.store.pop((service, username), None) is None:
+            raise keyring.errors.PasswordDeleteError("No such password!")
+
+
+@pytest.fixture
+def prompting(monkeypatch):
+    backend = PromptingKeyring()
+    old = keyring.get_keyring()
+    keyring.set_keyring(backend)
+    monkeypatch.setattr(creds, "ANSWER_SECONDS", 0.3)
+    monkeypatch.setattr(creds, "_state", lambda b: (creds.LOCKED if b.locked else creds.OPEN) if b is backend
+                        else creds.UNKNOWN)
+    monkeypatch.setattr(creds, "_seen", [creds.UNKNOWN, float("-inf")])
+    monkeypatch.setattr(creds, "_said", [None])
+    try:
+        yield backend
+    finally:
+        backend.answer.set()
+        assert creds.wait_answering(5), "the keyring's thread is free again for the tests after this one"
+        keyring.set_keyring(old)
+
+
+def test_a_locked_keyring_is_said_locked_and_never_asked_to_unlock_unless_asked_to(prompting):
+    """Each start read the keys, each read of a locked KDE Wallet raised its unlock prompt, and each
+    prompt stayed after the app gave up on it 2 seconds later: 14 after 12 starts, one after another."""
+    prompting.store[("datoolkit", "provider:NanoGPT")] = "sk-x"
+    started = time.monotonic()
+    for call in (lambda: creds.get_secret("provider", "NanoGPT"), lambda: creds.has_secret("host", "dc01"),
+                 lambda: creds.set_secret("host", "dc01", "hunter2"), lambda: creds.delete_secret("host", "dc01")):
+        with pytest.raises(creds.Locked, match="The keyring is locked, so the API keys and passwords saved in it "
+                                               "can't be read until it is unlocked"):
+            call()
+    assert time.monotonic() - started < 0.3, "said at once, not waited for"
+    assert prompting.prompts == [] and prompting.store == {("datoolkit", "provider:NanoGPT"): "sk-x"}
+    assert isinstance(creds.Locked(), creds.KeyringUnavailable) and not isinstance(creds.Locked(), creds.NotAnswering)
+    assert creds.backend_error() == creds.LOCKED_SAID and creds.found_locked()
+    # something the technician did needs it: asked to unlock, once, and the calls after it fail at once
+    with pytest.raises(creds.Unlocking, match="The keyring is locked and asks for its password: unlock it"):
+        creds.get_secret("provider", "NanoGPT", unlock=True)
+    started = time.monotonic()
+    for call in (lambda: creds.get_secret("provider", "NanoGPT", unlock=True), creds.probe,
+                 lambda: creds.set_secret("host", "dc01", "pw", unlock=True)):
+        with pytest.raises(creds.Unlocking):
+            call()
+    assert time.monotonic() - started < 0.2 and prompting.prompts == [("get", "provider:NanoGPT")], "one prompt"
+    assert "asks for its password" in creds.backend_error(wait=False) and creds.found_locked()
+    prompting.answer.set()                             # its password given
+    assert creds.wait_answering(5)
+    assert creds.get_secret("provider", "NanoGPT") == "sk-x" and creds.backend_error() is None
+    assert not creds.found_locked()
+
+
+def test_a_change_the_technician_makes_may_unlock_it(prompting):
+    prompting.answer.set()                             # the password is given as soon as it is asked for
+    creds.set_secret("host", "dc01", "hunter2", unlock=True)
+    assert prompting.prompts == [("set", "host:dc01")] and prompting.store == {("datoolkit", "host:dc01"): "hunter2"}
+    prompting.locked = True
+    creds.probe()                                      # before a change in the settings, made on the event loop
+    assert prompting.prompts[-1] == ("get", "probe:") and not prompting.locked
+
+
+def test_a_keyring_with_no_collection_yet_is_read_as_holding_nothing_and_made_only_when_asked(prompting, monkeypatch):
+    """keyring makes the default collection when there is none, and asks for a password for it: a read
+    doesn't, nor does the start's migration of an address's password (config._with_passwords)."""
+    monkeypatch.setattr(creds, "_state", lambda b: creds.NONE)
+    assert creds.get_secret("provider", "NanoGPT") is None and creds.get_secret("provider", "NanoGPT", unlock=True) is None
+    creds.delete_secret("host", "dc01")
+    with pytest.raises(creds.Locked):
+        creds.set_secret("host", "dc01", "hunter2")
+    assert prompting.prompts == []
+    prompting.answer.set()
+    creds.set_secret("host", "dc01", "hunter2", unlock=True)
+    assert prompting.prompts == [("set", "host:dc01")]
+
+
+async def test_the_start_and_the_window_raise_no_unlock_prompt(prompting, tmp_path):
+    """The start learned which providers and hosts have a secret, and asked a locked keyring to unlock
+    for it; then waited up to WARM_WAIT_SECONDS for its password, and asked again."""
+    from datoolkit.config import Host, Provider
+    cfg = Config(providers=[Provider("P", "https://p.example/v1"), Provider("Q", "https://q.example/v1")],
+                 hosts=[Host(name="h", kind="ssh", host="h.lan")], active_provider="P", active_model="m")
+    engine = Engine(cfg, lambda e: None, tmp_path / "rt", save_config=lambda c: None)
+    started = time.monotonic()
+    await engine._warm_secrets()
+    await engine._load_caps(cfg.providers[0])
+    await engine._key_off_loop(cfg.providers[0], unlock=False)
+    view = engine.snapshot()
+    assert time.monotonic() - started < 2 and prompting.prompts == []
+    assert view["keyring_error"] == creds.LOCKED_SAID and view["keyring_locked"]
+    assert not any(p["has_key"] for p in view["config"]["providers"])
+    # a request the technician makes asks it to unlock
+    await engine._key_off_loop(cfg.providers[0])
+    assert prompting.prompts == [("get", "provider:P")]
+    with pytest.raises(creds.Unlocking):
+        engine._stored_key(cfg.providers[0])
+
+
+def test_whether_the_keyring_is_locked_is_asked_without_unlocking_it(monkeypatch):
+    """The Locked property of the collection keyring would use, asked over its own connection; no
+    Secret Service, or none to ask, says nothing (the backend's own call does)."""
+    import secretstorage
+    from keyring.backends import SecretService
+    from secretstorage.exceptions import ItemNotFoundException
+
+    asked = []
+
+    class Bus:
+        def close(self):
+            asked.append("closed")
+
+    class Collection:
+        locked = True
+
+        def __init__(self, bus, path):
+            asked.append(path)
+            if path == "/gone":
+                raise ItemNotFoundException("No such object")
+
+        def is_locked(self):
+            return Collection.locked
+
+        def unlock(self):
+            raise AssertionError("never asked to unlock")
+
+    monkeypatch.setattr(secretstorage, "dbus_init", Bus)
+    monkeypatch.setattr(secretstorage, "Collection", Collection)
+    backend = SecretService.Keyring()
+    assert creds._state(backend) == creds.LOCKED
+    assert asked == [creds.DEFAULT_COLLECTION, "closed"]
+    Collection.locked = False
+    assert creds._state(backend) == creds.OPEN
+    backend.preferred_collection = "/gone"
+    assert creds._state(backend) == creds.NONE
+    from keyring.backends.chainer import ChainerBackend
+    monkeypatch.setattr(ChainerBackend, "backends", [PlaintextKeyring(), backend], raising=False)
+    assert creds._state(ChainerBackend()) == creds.NONE, "a chain: the first of its backends kept there"
+    asked.clear()
+    assert creds._state(PlaintextKeyring()) == creds.UNKNOWN and asked == [], "not the Secret Service's: not asked"
+
+    def no_bus():
+        raise secretstorage.exceptions.SecretServiceNotAvailableException("no session bus")
+    monkeypatch.setattr(secretstorage, "dbus_init", no_bus)
+    assert creds._state(SecretService.Keyring()) == creds.UNKNOWN

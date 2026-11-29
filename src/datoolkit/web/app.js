@@ -769,7 +769,9 @@ function renderTop() {
     ab.title = lab.title + (["verified", "failed", "retired"].includes(att.status) ? "\nClick to re-check." : "");
   }
   const banner = $("#keyring-banner");
-  banner.textContent = st.keyring_error ? `⚠ ${st.keyring_error} API keys and passwords cannot be stored.` : "";
+  // a locked keyring stores and reads again once unlocked: it isn't said to be unable to
+  banner.textContent = !st.keyring_error ? "" : st.keyring_locked ? `🔒 ${st.keyring_error}`
+    : `⚠ ${st.keyring_error} API keys and passwords cannot be stored.`;
   banner.classList.toggle("hidden", !st.keyring_error);
   $("#notice-banner").textContent = st.ui_notice ? `ⓘ ${st.ui_notice}` : "";
   $("#notice-banner").classList.toggle("hidden", !st.ui_notice);

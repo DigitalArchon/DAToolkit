@@ -2067,6 +2067,15 @@ test("a settings notice and a keyring problem show in the banners", async () => 
   assert.equal(app.$("#keyring-banner").classList.contains("hidden"), true);
 });
 
+test("a locked keyring is said as locked, not as one that can't store anything", async () => {
+  const app = await page("a", (s) => {
+    s.keyring_error = "The keyring is locked, so the API keys and passwords saved in it can't be read until it is unlocked.";
+    s.keyring_locked = true;
+  });
+  assert.equal(app.$("#keyring-banner").classList.contains("hidden"), false);
+  assert.match(app.$("#keyring-banner").textContent, /^🔒 The keyring is locked, .* until it is unlocked\.$/);
+});
+
 test("a model list that comes back after another provider was chosen is not shown under it", async () => {
   const app = await page("a", (s) => {
     s.config.providers = [{ name: "Slow", base_url: "http://127.0.0.1:1/v1", kind: "local" }, { name: "Quick", base_url: "http://127.0.0.1:2/v1", kind: "local" }];

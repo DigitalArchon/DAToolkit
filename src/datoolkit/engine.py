@@ -628,6 +628,7 @@ class Engine:
     def snapshot(self) -> dict:
         return {
             "keyring_error": creds.backend_error(wait=False),     # not behind a call under way (creds.py)
+            "keyring_locked": creds.found_locked(),
             "ui_notice": self.ui_notice,
             "config": self._config_view(),
             "active_tier": self.active_tier(),
@@ -772,15 +773,18 @@ class Engine:
         except creds.NotAnswering as e:
             raise UserError(f"Nothing was changed. {e}") from e
 
-    async def _key_off_loop(self, prov: Provider | None) -> None:
+    async def _key_off_loop(self, prov: Provider | None, unlock: bool = True) -> None:
         """The provider's API key, read off the event loop just before a request is built with it
         (_client, _provider_key): what the keyring said, its error too, is taken from here for
         KEY_READ_SECONDS. Until Nov 2026 every AI request asked the keyring on the loop, which a
-        keyring that didn't answer held up for good."""
+        keyring that didn't answer held up for good. A locked keyring is asked for its password
+        (`unlock`) only for a request the technician made: not for what the app asks by itself
+        (a model's capabilities, its attestation), which until Nov 2026 raised a prompt as the app
+        started (creds.Locked)."""
         if prov is None or is_training_url(prov.base_url):
             return
         try:
-            value = await on_own_thread(creds.get_secret, "provider", prov.name, name="datoolkit-keyring-read")
+            value = await on_own_thread(creds.get_secret, "provider", prov.name, unlock, name="datoolkit-keyring-read")
         except Exception as e:  # noqa: BLE001 - raised where the key is asked for, as it would be
             value = e
         self._keys_read[prov.name] = (time.monotonic(), value)
@@ -1301,7 +1305,7 @@ class Engine:
         caps, error = {}, "it listed no models"
         try:
             self._secure(prov)
-            await self._key_off_loop(prov)
+            await self._key_off_loop(prov, unlock=False)     # asked by the app itself
             key = self._provider_key_safe(prov)
             if kind in ("tinfoil", "chutes"):
                 caps = (await self._listing(self._sealed_listing(prov)))[1]
@@ -1635,7 +1639,7 @@ class Engine:
                     result = {"status": "verified", "kind": "tee", "model": model,
                               **(await self._attest_tee(prov, model)).to_dict()}
                 else:
-                    await self._key_off_loop(prov)
+                    await self._key_off_loop(prov, unlock=False)     # asked by the app itself
                     client = self._client(prov, model)
                     # a retired model is not attested
                     att = await (client.attest(model, fresh=True) if fresh else client.attest(model))
@@ -1678,7 +1682,7 @@ class Engine:
         went out under it. The client of an attestation made again, refused or not kept is
         closed (it waits for the reply checks still using it: llm/tee.py close)."""
         self._secure(prov)
-        await self._key_off_loop(prov)
+        await self._key_off_loop(prov, unlock=False)     # asked by the app itself
         key = self._provider_key(prov) or ""
         make = self._tee_factory or tee_mod.TeeClient
         client = make(prov.base_url, key, model)
@@ -3207,7 +3211,7 @@ class Engine:
     async def _host_password_off_loop(self, host: Host) -> str | None:
         """_host_password, the keyring asked off the event loop (creds bounds the call)."""
         try:
-            stored = await on_own_thread(creds.get_secret, "host", host.name, name="datoolkit-keyring-read")
+            stored = await on_own_thread(creds.get_secret, "host", host.name, True, name="datoolkit-keyring-read")
         except Exception:  # noqa: BLE001 - can't be read: the technician is asked
             stored = None
         return self._host_password(host, stored)
@@ -3333,7 +3337,7 @@ class Engine:
 
     async def _save_password(self, sid: str, name: str, password: str) -> None:
         try:
-            await on_own_thread(creds.set_secret, "host", name, password, name="datoolkit-keyring-write")
+            await on_own_thread(creds.set_secret, "host", name, password, True, name="datoolkit-keyring-write")
         except Exception as e:  # noqa: BLE001 - creds' KeyringUnavailable, or the keyring's own
             self._password_not_saved(name, e)
             return
