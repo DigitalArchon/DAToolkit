@@ -113,3 +113,28 @@ def test_the_tool_list_hashes_a_file_again_only_once_it_has_changed(tmp_path, mo
     assert tools_cache.verify(root)[0]["status"] == "HASH MISMATCH" and len(hashed) == 1
     (root / "big.bin").unlink()
     assert tools_cache.verify(root)[0]["status"] == "missing"
+
+
+HANGING_STATVFS = "import os, time\nos.statvfs = lambda path: time.sleep(60)\n"
+
+
+@pytest.mark.parametrize("which", ["write", "copy"])
+def test_a_share_whose_client_still_answers_from_cache_is_asked_of_its_server(tmp_path, quiet, monkeypatch, which):
+    """Right after a share has gone, its client answers a lookup, a stat and even a read of what it has cached, so a
+    copy or a write could go a while on what is no longer there. statvfs always goes to the server, and waits while
+    it is gone: here one that never answers, on a folder and a file that are there. (DA Privacy Kit's lab finding.)"""
+    tool = tmp_path / "WizTree64.exe"
+    tool.write_bytes(b"MZ" + b"x" * 1000)
+    started = time.monotonic()
+    if which == "write":
+        monkeypatch.setattr(disk, "_WRITE", HANGING_STATVFS + disk._WRITE)
+        with pytest.raises(disk.Gone):
+            disk.write_file(tmp_path / "export.zip", b"PK-data")
+        assert not (tmp_path / "export.zip").exists()
+    else:
+        monkeypatch.setattr(disk, "_COPY_IN", HANGING_STATVFS + disk._COPY_IN)
+        (tmp_path / "tools").mkdir()
+        with pytest.raises(disk.Gone):
+            disk.copy_in(tool, tmp_path / "tools")
+        assert list((tmp_path / "tools").iterdir()) == []
+    assert time.monotonic() - started < 5

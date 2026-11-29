@@ -32,6 +32,12 @@ class Gone(OSError):
     pid = 0
 
 
+# _ASK_THE_SERVER: each child first asks statvfs of the folder or file it works on. Right after a share has
+# gone, its client answers a lookup, a stat and even a read of what it has cached (an NFS or SMB client does,
+# for seconds to minutes), so a write or a copy could go a while on what is no longer there; statvfs always
+# goes to the server, and waits while it is gone, so the watchdog lets go of the child at once (a finding of
+# DA Privacy Kit's lab checks, Nov 2026). On a local disk it answers at once.
+
 # Writes stdin to `path`, whole or not at all (as config.write_atomic: a temporary file of its own
 # beside it, flushed, renamed over, the folder flushed), flushing every few megabytes so the last
 # flush is short. Says {"ok": true} or {"error": "..."} as its last line.
@@ -41,6 +47,10 @@ path, mode = sys.argv[1], int(sys.argv[2], 8)
 folder = os.path.dirname(path) or "."
 tmp = os.path.join(folder, "." + os.path.basename(path) + "." + str(os.getpid()) + ".tmp")
 fd = -1
+try:
+    os.statvfs(folder)          # asked of the server itself: see _ASK_THE_SERVER
+except OSError:
+    pass                        # said by the open below, as it is
 try:
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
     if mode != 0o600:
@@ -89,6 +99,10 @@ import hashlib, json, os, stat, sys
 source, folder, name = sys.argv[1:4]
 tmp = os.path.join(folder, "." + name + "." + str(os.getpid()) + ".tmp")
 src = out = -1
+try:
+    os.statvfs(source)          # asked of the server itself: see _ASK_THE_SERVER
+except OSError:
+    pass                        # said by the open below, as it is
 try:
     try:
         src = os.open(source, os.O_RDONLY | os.O_CLOEXEC)
