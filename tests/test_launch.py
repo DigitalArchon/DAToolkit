@@ -452,14 +452,17 @@ app.run(sys.argv[1:])
 
 def _start_frozen(tmp_path, patch: str, wait_for_token: bool = True):
     """DA Toolkit in the browser, in a process of its own (as _start_in_browser_mode), with `patch`
-    (Python run first) holding up its event loop somewhere: (process, port, token)."""
+    (Python run first) holding up its event loop somewhere: (process, port, token). Its runtime
+    directory is removed with the test's (`frozen` below)."""
     import os
+    import shutil
     import socket
     import subprocess
     import sys
     import tempfile
 
     run = Path(tempfile.mkdtemp(prefix="dat-"))
+    _frozen_runs.append(lambda: shutil.rmtree(run, ignore_errors=True))
     environ = {k: v for k, v in os.environ.items() if k not in ("DISPLAY", "WAYLAND_DISPLAY")}
     environ.update(HOME=str(tmp_path / "home"), XDG_CONFIG_HOME=str(tmp_path / "config"), XDG_DATA_HOME=str(tmp_path / "data"),
                XDG_STATE_HOME=str(tmp_path / "state"), XDG_RUNTIME_DIR=str(run), SHELL="/bin/sh",
@@ -481,6 +484,15 @@ def _start_frozen(tmp_path, patch: str, wait_for_token: bool = True):
 
 
 FREEZE_THE_LOOP = "engine.Engine.snapshot = lambda self: time.sleep(3600)"
+_frozen_runs: list = []
+
+
+@pytest.fixture(autouse=True)
+def frozen_runs_cleaned():
+    """The runtime directories of the frozen apps, which can't take theirs away themselves."""
+    yield
+    while _frozen_runs:
+        _frozen_runs.pop()()
 
 
 @pytest.mark.parametrize("signals", [1, 2])
