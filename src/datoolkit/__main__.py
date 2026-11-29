@@ -12,6 +12,6 @@ if sys.argv[1:2] == ["replay"]:
 
     sys.exit(replay(sys.argv[2:]))
 else:
-    from .app import main
+    from .app import run
 
-    main()
+    run()

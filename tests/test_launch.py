@@ -437,3 +437,105 @@ def test_quit_while_a_question_is_up_ends_the_process(tmp_path):
         if proc.poll() is None:
             proc.kill()
         clean()
+
+
+# ---------------------------------------------------------------- quitting a frozen app
+
+FROZEN = """
+import sys, time
+from datoolkit import app, engine
+app.START_SECONDS = 2
+{patch}
+app.run(sys.argv[1:])
+"""
+
+
+def _start_frozen(tmp_path, patch: str, wait_for_token: bool = True):
+    """DA Toolkit in the browser, in a process of its own (as _start_in_browser_mode), with `patch`
+    (Python run first) holding up its event loop somewhere: (process, port, token)."""
+    import os
+    import socket
+    import subprocess
+    import sys
+    import tempfile
+
+    run = Path(tempfile.mkdtemp(prefix="dat-"))
+    environ = {k: v for k, v in os.environ.items() if k not in ("DISPLAY", "WAYLAND_DISPLAY")}
+    environ.update(HOME=str(tmp_path / "home"), XDG_CONFIG_HOME=str(tmp_path / "config"), XDG_DATA_HOME=str(tmp_path / "data"),
+               XDG_STATE_HOME=str(tmp_path / "state"), XDG_RUNTIME_DIR=str(run), SHELL="/bin/sh",
+               PYTHON_KEYRING_BACKEND="keyring.backends.null.Keyring")
+    (tmp_path / "home").mkdir(exist_ok=True)
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    proc = subprocess.Popen([sys.executable, "-c", FROZEN.format(patch=patch), "--no-open", "--port", str(port)],
+                            env=environ, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)
+    token = ""
+    if wait_for_token:
+        for line in proc.stdout:
+            if "#t=" in line:
+                token = line.strip().split("#t=", 1)[1]
+                break
+        assert token, "it didn't start"
+    return proc, port, token
+
+
+FREEZE_THE_LOOP = "engine.Engine.snapshot = lambda self: time.sleep(3600)"
+
+
+@pytest.mark.parametrize("signals", [1, 2])
+def test_a_signal_ends_the_app_in_the_browser_even_when_its_event_loop_is_held_up(tmp_path, signals):
+    """The handler only asked the server to stop, which it reads from its event loop: with the loop
+    held up (a keyring that never answered, a share gone), Ctrl+C, SIGTERM and SIGHUP did nothing,
+    and the app couldn't be ended but by SIGKILL. A second signal ends it at once."""
+    import signal
+    import threading
+    import time
+
+    proc, port, token = _start_frozen(tmp_path, FREEZE_THE_LOOP)
+    try:
+        def held_up():
+            try:
+                httpx.get(f"http://127.0.0.1:{port}/api/state", headers={"x-token": token}, timeout=60)
+            except httpx.HTTPError:
+                pass
+        threading.Thread(target=held_up, daemon=True).start()
+        time.sleep(1)
+        started = time.monotonic()
+        for _ in range(signals):
+            proc.send_signal(signal.SIGTERM)
+            time.sleep(0.2)
+        proc.wait(app_mod.STOP_SECONDS + 5)
+        took = time.monotonic() - started
+        assert took < (app_mod.STOP_SECONDS + 3 if signals == 1 else 3), took
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(5)
+
+
+def test_a_server_that_doesnt_start_is_given_up_on(tmp_path):
+    """main waited for the server to say it had started, with no limit: an engine whose start was
+    held up kept the app, with no window, for good."""
+    proc, _, _ = _start_frozen(tmp_path, "async def start(self):\n    time.sleep(3600)\nengine.Engine.start = start",
+                               wait_for_token=False)
+    try:
+        assert proc.wait(15) == 1
+        assert "didn't start within 2 seconds" in proc.stdout.read()
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(5)
+
+
+def test_the_process_ends_with_work_still_running_on_its_threads():
+    """Python joins every thread that isn't a daemon as it exits, asyncio.to_thread's workers among
+    them, without a limit: one waiting on a share that had gone kept the app after Quit, for good."""
+    import subprocess
+    import sys
+
+    program = ("import atexit, threading\nfrom datoolkit import app\n"
+               "atexit.register(lambda: print('exit handlers ran', flush=True))\n"
+               "threading.Thread(target=threading.Event().wait).start()\napp.leave(3)\n")
+    done = subprocess.run([sys.executable, "-c", program], capture_output=True, text=True, timeout=20)
+    assert done.returncode == 3 and "exit handlers ran" in done.stdout

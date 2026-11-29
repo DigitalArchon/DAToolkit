@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import atexit
 import fcntl
 import os
 import secrets
@@ -34,6 +35,13 @@ def browser_opener(port: int, launches: Launches):
 
 # held for as long as this process runs: see other_instance
 _instance_lock = None
+
+# How long the local server is given to start (the engine's start among it) before the app gives up
+START_SECONDS = 30
+# How long, once Quit or a signal asked it to, the server is given to stop (the sessions closed, the
+# guacd container stopped) before the process ends without it: a loop held up by something that
+# never answered never reads that it was asked
+STOP_SECONDS = 10
 
 
 def other_instance(directory: Path | None = None) -> str | None:
@@ -316,19 +324,62 @@ def window_problem() -> str | None:
     return None
 
 
-def stop_on_signals(server) -> None:
+def stop_on_signals(server) -> threading.Event:
     """In the browser, the signals that end DA Toolkit (Ctrl+C, SIGTERM, a logout's SIGHUP) ask the
     server to stop, as Quit does, so the engine closes the sessions, stops the guacd container and
-    takes its runtime files away; a second one stops without waiting for open requests. Until Nov
-    2026 Ctrl+C was a KeyboardInterrupt in the main thread's join of the server's thread, which
-    Python 3.12 then takes for ended: the process left with that thread killed and none of this
-    done, and SIGTERM and SIGHUP had no handler at all. (The app window has its own: on_started.)"""
+    takes its runtime files away; a second one stops without waiting for open requests, and ends
+    the process at once (the event returned is set then: see wait_for_server). Until Nov 2026
+    Ctrl+C was a KeyboardInterrupt in the main thread's join of the server's thread, which Python
+    3.12 then takes for ended: the process left with that thread killed and none of this done,
+    and SIGTERM and SIGHUP had no handler at all. (The app window has its own: on_started.)"""
+    again = threading.Event()
+
     def stop(signum, frame) -> None:
         if server.should_exit:
             server.force_exit = True
+            again.set()
         server.should_exit = True
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, stop)
+    return again
+
+
+def wait_for_server(thread: threading.Thread, server, again: threading.Event | None = None,
+                    stop_seconds: float | None = None) -> None:
+    """In the browser: until the server's thread ends (Quit in the page, a signal), but once it
+    was asked to stop, no longer than STOP_SECONDS, and not at all after a second signal. The
+    server reads that it was asked from its event loop: one held up by something that never
+    answered never would, and until Nov 2026 the process then stayed for good, Ctrl+C and
+    SIGTERM read and nothing done about them. What isn't done by then is let go (leave)."""
+    stop_seconds = STOP_SECONDS if stop_seconds is None else stop_seconds
+    asked = None
+    while thread.is_alive():
+        thread.join(0.2)
+        if server.should_exit:
+            asked = asked if asked is not None else time.monotonic()
+            if (again is not None and again.is_set()) or time.monotonic() - asked >= stop_seconds:
+                return
+
+
+def leave(code: int = 0) -> int:
+    """Once the app is done (its window closed, its server stopped or given up on), the process
+    ends. Python would first wait for every worker thread that isn't a daemon: those of
+    asyncio.to_thread (a dialog's file being written, a container being stopped) and each task
+    queued for them, with no limit, and for good if one waits on a share that has gone or a
+    program that doesn't answer; asyncio.run's own shutdown waits up to five minutes for them.
+    With anything but this thread still running, the process ends here, after the exit handlers
+    have run and the output is flushed: what was running was for an app that is no longer
+    there. Otherwise it ends as usual. (DA Media Browser's gui/app.py _leave, Nov 2026.)"""
+    main_thread = threading.main_thread()
+    if not any(t.is_alive() and t is not main_thread for t in threading.enumerate()):
+        return code
+    atexit._run_exitfuncs()
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.flush()
+        except Exception:  # noqa: BLE001 - closed or gone: nothing to flush
+            pass
+    os._exit(code)
 
 
 def quit_app(server, desktop: Desktop | None) -> None:
@@ -388,15 +439,20 @@ def main(argv: list[str] | None = None) -> None:
                                            ws_max_size=16 * 1024 * 1024, timeout_graceful_shutdown=3))
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
+    started = time.monotonic()
     while not server.started:
         if not thread.is_alive():
             raise SystemExit("Server failed to start.")
+        if time.monotonic() - started > START_SECONDS:
+            # the engine's start held up by something that didn't answer: said, and the process ends (run)
+            server.should_exit = True
+            raise SystemExit(f"DA Toolkit's local server didn't start within {START_SECONDS} seconds.")
         time.sleep(0.05)
 
     url = f"http://127.0.0.1:{port}/?t={token}"
     try:
         if use_browser:
-            stop_on_signals(server)
+            again = stop_on_signals(server)
             # for the user's own terminal, to open by hand: the token in the fragment, which a browser
             # never sends, so it is in no request's first line
             url = f"http://127.0.0.1:{port}/#t={token}"
@@ -404,8 +460,7 @@ def main(argv: list[str] | None = None) -> None:
                   flush=True)
             if not args.no_open:
                 browser_opener(port, launches)()     # on a one-time code: see browser_opener
-            while thread.is_alive():  # until Quit in the page, or Ctrl+C
-                thread.join(0.5)
+            wait_for_server(thread, server, again)     # until Quit in the page, or Ctrl+C
         else:
             import webview
             from gi.repository import GLib
@@ -437,8 +492,32 @@ def main(argv: list[str] | None = None) -> None:
     finally:
         recentguard.put_back()          # GTK writes the list from its model as the loop ends
         server.should_exit = True
-        thread.join(timeout=5)
+        # in the browser, wait_for_server has waited for it already, as long as it is waited for
+        thread.join(timeout=1 if use_browser else 5)
+
+
+def run(argv: list[str] | None = None) -> None:
+    """The command's entry point (`datoolkit`, `python -m datoolkit`): main, and then the process
+    ends, whatever is still running (leave). main alone returns to its caller (the tests)."""
+    import traceback
+
+    try:
+        code = main(argv)
+    except SystemExit as e:
+        code = e.code
+    except KeyboardInterrupt:
+        code = 130
+    except Exception:  # noqa: BLE001 - said as Python would, and the process still ends
+        traceback.print_exc()
+        code = 1
+    if code is None:
+        code = 0
+    elif not isinstance(code, int):
+        print(code, file=sys.stderr)
+        code = 1
+    leave(code)
+    raise SystemExit(code)
 
 
 if __name__ == "__main__":
-    main()
+    run()
