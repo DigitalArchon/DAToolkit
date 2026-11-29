@@ -168,6 +168,22 @@ def test_with_no_keyring_to_take_it_one_in_the_file_stays_there_and_is_used(tmp_
         keyring.set_keyring(old)
 
 
+def test_one_the_keyring_holds_isnt_written_into_the_file_when_the_keyring_doesnt_answer(tmp_path, monkeypatch):
+    """The keyring is given creds.ANSWER_SECONDS now: one that answered as the app started and not
+    when the settings are saved would have had the address written whole, its password with it."""
+    path = path_of(tmp_path)
+    path.write_text('[[providers]]\nname = "Mine"\nbase_url = "https://llm.example/v1"\n')
+    creds.set_secret(ADDRESS_SECRET, "Mine", ENDPOINT)
+    cfg = config_mod.load(path)
+    assert cfg.provider("Mine").base_url == ENDPOINT
+    def no_answer(*a):
+        raise creds.NotAnswering()
+    monkeypatch.setattr(creds, "get_secret", no_answer)
+    cfg.active_model = "m"
+    config_mod.save(cfg, path)
+    assert "hunter2" not in path.read_text() and "https://llm.example/v1" in path.read_text()
+
+
 async def test_the_page_lists_an_address_without_its_password(env):  # noqa: F811
     engine, _, _ = env
     engine.save_provider({"name": "Mine", "base_url": ENDPOINT}, "sk-test")

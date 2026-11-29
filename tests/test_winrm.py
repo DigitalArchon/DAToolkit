@@ -11,7 +11,7 @@ from datoolkit.config import Host
 from datoolkit.engine import UserError
 from datoolkit.sessions import rdpcert, winrm
 
-from test_engine import env  # noqa: F401
+from test_engine import env, settled  # noqa: F401
 from test_rdp import _self_signed, answer_prompts
 
 
@@ -333,6 +333,7 @@ async def test_a_winrm_password_is_saved_when_accepted_and_a_saved_one_refused_i
     await typed("win-2", "right")
     assert creds.get_secret("host", "win") is None
     assert await engine._askpass("win-2", askpass.AUTHENTICATED, "status") == ""
+    await settled(engine)                # saved off the event loop
     assert creds.get_secret("host", "win") == "right"
     # the saved one, refused by the server (changed there since): said, with the way to replace it
     console("win-3")

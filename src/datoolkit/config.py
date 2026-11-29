@@ -267,6 +267,10 @@ class Config:
         # (ChangedElsewhere). Not a field: it is never written, and two Configs read from one
         # file are two DA Toolkits' views of it, each with its own.
         self._on_disk: dict[str, str | None] = {}
+        # provider name -> its address with the password in it, as the keyring is known to hold it
+        # (read from it, or stored there by this DA Toolkit): written without the password whether
+        # or not the keyring answers when the file is saved (_without_passwords)
+        self.kept_addresses: dict[str, str] = {}
 
     def provider(self, name: str) -> Provider | None:
         return next((p for p in self.providers if p.name == name), None)
@@ -431,6 +435,8 @@ def _with_passwords(cfg: Config) -> bool:
             moved = moved or stored == written
         elif stored and netguard.without_password(stored) == written:
             prov.base_url = stored
+        if stored and stored == prov.base_url:
+            cfg.kept_addresses[prov.name] = stored
     return moved
 
 
@@ -453,14 +459,18 @@ def load_or_set_aside(path: Path | None = None) -> tuple[Config, str]:
                           f"is kept as {kept}: fix it, quit, and put it back as {path.name}.")
 
 
-def _without_passwords(data: dict) -> dict:
+def _without_passwords(data: dict, kept: dict[str, str] | None = None) -> dict:
     """The config as written: each provider's address without the password the keyring holds
     for it. One the keyring doesn't hold (no keyring could take it when an older version's file
-    was read) stays as it was, as an API key would: dropping it would lose it."""
+    was read) stays as it was, as an API key would: dropping it would lose it. `kept`: the
+    addresses the keyring is known to hold (Config.kept_addresses), which go without their
+    password even when the keyring doesn't answer now (creds.NotAnswering): it would otherwise
+    have been written into the file."""
     for prov in data.get("providers", []):
         full = prov.get("base_url") or ""
         bare = netguard.without_password(full)
-        if bare != full and _stored_address(prov.get("name", "")) == full:
+        name = prov.get("name", "")
+        if bare != full and ((kept or {}).get(name) == full or _stored_address(name) == full):
             prov["base_url"] = bare
     return data
 
@@ -474,7 +484,7 @@ def save(cfg: Config, path: Path | None = None) -> None:
     path = path or config_dir() / "config.toml"
     private_dir(path.parent)
     settle_key_origins(cfg)         # a provider or host made in code: its key is for its address as saved
-    data = tomli_w.dumps(_without_passwords(cfg.to_dict())).encode("utf-8")
+    data = tomli_w.dumps(_without_passwords(cfg.to_dict(), cfg.kept_addresses)).encode("utf-8")
     key = str(path)
     with _one_writer(path):
         if key in cfg._on_disk and _digest(_on_disk(path)) != cfg._on_disk[key]:

@@ -234,9 +234,16 @@ async def logs_in(engine, sid):
     engine.sessions.write(sid, b"$ ")
     for _ in range(200):
         if b"$ " in sess.backlog and sid not in engine.sessions.unsaved:
+            await settled(engine)        # the password it was given is saved off the event loop
             return
         await asyncio.sleep(0.01)
     raise AssertionError("the session wasn't seen to log in")
+
+
+async def settled(engine):
+    """Until the engine's background work (a password being saved, the keyring asked) is done."""
+    while engine._background:
+        await asyncio.gather(*list(engine._background), return_exceptions=True)
 
 
 async def test_a_password_ticked_save_is_kept_only_once_the_host_has_accepted_it(env):
@@ -522,6 +529,7 @@ async def test_a_password_asked_before_its_session_exists_is_saved_under_its_hos
     assert await task == "s3cret" and creds.get_secret("host", "dc01") is None     # not before it has been tried
     from datoolkit.sessions.manager import RdpSession
     engine.rdp_connected(RdpSession(id="rdp-dc01", name="dc01", params={}, host_name="dc01"), None)
+    await settled(engine)                # saved off the event loop
     assert creds.get_secret("host", "dc01") == "s3cret"
 
 

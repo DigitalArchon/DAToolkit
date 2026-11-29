@@ -551,12 +551,14 @@ def create_app(token: str, make_engine: Callable[[Callable[[dict], None]], Engin
         # "use_saved_key": the technician's answer to sending the saved key to an address changed here
         # (Settings asks): a JSON true or false, else not asked (a No kept from before); "send_in_clear":
         # their Yes to a key over plain http to another machine. Only a JSON true counts as a Yes
+        await e.keyring_ready()            # asked off the event loop first: see Engine.keyring_ready
         e.save_provider(obj(body, "provider"), body.get("api_key") or None, body.get("original_name"),
                         use_saved_key=_answer(body.get("use_saved_key")), send_in_clear=body.get("send_in_clear") is True)
         return {"ok": True}
 
     @app.delete("/api/providers/{name:path}")
     async def delete_provider(name: str, e: Engine = Depends(auth)):
+        await e.keyring_ready()
         e.delete_provider(name)
         return {"ok": True}
 
@@ -590,12 +592,14 @@ def create_app(token: str, make_engine: Callable[[Callable[[dict], None]], Engin
 
     @app.post("/api/hosts")
     async def save_host(body: dict, e: Engine = Depends(auth)):
+        await e.keyring_ready()
         e.save_host(obj(body, "host"), body.get("password") or None, body.get("original_name"),
                     use_saved_password=_answer(body.get("use_saved_password")))
         return {"ok": True}
 
     @app.delete("/api/hosts/{name:path}")
     async def delete_host(name: str, e: Engine = Depends(auth)):
+        await e.keyring_ready()
         e.delete_host(name)
         return {"ok": True}
 
@@ -605,6 +609,7 @@ def create_app(token: str, make_engine: Callable[[Callable[[dict], None]], Engin
 
     @app.post("/api/hosts/{name:path}/forget-password")
     async def forget_password(name: str, e: Engine = Depends(auth)):
+        await e.keyring_ready()
         e.forget_host_password(name)
         return {"ok": True}
 

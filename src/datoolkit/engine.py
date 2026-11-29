@@ -26,6 +26,7 @@ from urllib.parse import unquote_plus, urlparse
 
 from . import config as config_mod
 from . import creds, recipes, search, tools_cache
+from .offloop import on_own_thread
 from . import export as export_mod
 from .case import SENSITIVITIES, Case, _slug, clean_text, fence, utf8
 from .config import Config, Host, Provider, data_dir, private_dir
@@ -63,6 +64,15 @@ from .sessions.ssh import ssh_argv, target_label
 
 # A provider's model list that couldn't be read is asked for again this long after, at the soonest.
 CAPS_RETRY_SECONDS = 30
+# Whether the keyring holds a secret, when it couldn't be asked (locked, not answering): not asked
+# again for this long, so the window's every refresh doesn't ask it again (creds.py bounds each call)
+SECRET_RETRY_SECONDS = 30
+# A provider's key read off the event loop for a request about to be made is taken from there for
+# this long (_key_off_loop): the request is built on the loop, which never waits on the keyring
+KEY_READ_SECONDS = 10
+# How long the secrets looked up as the app starts wait for a keyring that didn't answer at first
+# (one being unlocked, a KWallet still starting) before they are left to be asked for when needed
+WARM_WAIT_SECONDS = 120
 # A TEE model's attestation is made again, with a fresh nonce, before a send once it is this old,
 # on a clock that runs on while the machine sleeps (dcap.since_boot; time.monotonic stops).
 TEE_REATTEST_SECONDS = 900
@@ -495,6 +505,10 @@ class Engine:
         # Service call (and may raise the unlock dialog), and a snapshot asks about every
         # provider and host, so the answers are kept until a secret is stored or removed here.
         self._secret_cache: dict[tuple[str, str], bool] = {}
+        # (kind, name) -> when the keyring last couldn't be asked about it (SECRET_RETRY_SECONDS)
+        self._secret_failed: dict[tuple[str, str], float] = {}
+        # provider name -> (when, its key or the keyring's error), read off the event loop (_key_off_loop)
+        self._keys_read: dict[str, tuple[float, str | None | Exception]] = {}
         self._unsaved_said = False      # told once that a choice of model isn't written (_save)
         self._ssh_hostnames: dict[tuple, str] = {}      # a host's settings -> the address ssh resolves them to
         self._review_slots = asyncio.Semaphore(REVIEW_CONCURRENCY)
@@ -505,12 +519,59 @@ class Engine:
     async def start(self) -> None:
         config_mod.tighten_dirs()
         await self.bridge.start()
+        self._spawn(self._warm_secrets())
         prov = self.cfg.provider(self.cfg.active_provider)
         if prov:
             self._schedule_caps(prov)
             if self.cfg.active_model:
                 self._attestation_for(prov, self.cfg.active_model, "chat")
         self._refresh_helper_attestation()
+
+    def _spawn(self, work) -> asyncio.Task:
+        """A background task of the engine's, cancelled when it stops."""
+        task = asyncio.get_running_loop().create_task(work)
+        self._background.add(task)
+        task.add_done_callback(self._background.discard)
+        return task
+
+    async def _warm_secrets(self) -> None:
+        """Which providers and hosts have a secret in the keyring, asked off the event loop as the app
+        starts, so the window's first state (snapshot) finds them known and asks the keyring nothing.
+        A keyring that doesn't answer at first (being unlocked, a KWallet still starting) is waited
+        for, on that thread, up to WARM_WAIT_SECONDS. What was learned meanwhile on the loop (a
+        secret saved, a lookup made) stands over what this brings."""
+        wanted = [("provider", p.name) for p in self.cfg.providers] + [("host", h.name) for h in self.cfg.hosts]
+        if not wanted:
+            return
+
+        def look() -> dict[tuple[str, str], bool]:
+            found: dict[tuple[str, str], bool] = {}
+            for attempt in range(2):
+                for key in wanted:
+                    if key in found:
+                        continue
+                    try:
+                        found[key] = creds.has_secret(*key)
+                    except creds.NotAnswering:
+                        break
+                    except Exception:  # noqa: BLE001 - locked, none at all: asked when needed
+                        continue
+                if len(found) == len(wanted) or attempt or not creds.wait_answering(WARM_WAIT_SECONDS):
+                    break
+            return found
+
+        try:
+            found = await on_own_thread(look, name="datoolkit-keyring-warm")
+        except Exception:  # noqa: BLE001 - nothing learned: asked when needed
+            return
+        fresh = {k: v for k, v in found.items() if k not in self._secret_cache}
+        # shown meanwhile as not there, the keyring not answering the window's own lookup: shown again
+        shown_wrong = any(k in self._secret_failed for k in fresh)
+        self._secret_cache.update(fresh)
+        for key in fresh:
+            self._secret_failed.pop(key, None)
+        if shown_wrong:
+            self._changed()
 
     async def stop(self) -> None:
         for task in (self._turn, self._attest_task, self._helper_attest_task, *self._background):
@@ -650,16 +711,62 @@ class Engine:
         return found
 
     def _has_secret(self, kind: str, name: str) -> bool:
+        """Whether the keyring holds the secret. Known answers are kept (the app's own changes clear
+        them), and so is a failure, for SECRET_RETRY_SECONDS: a locked keyring, or one that doesn't
+        answer (creds.NotAnswering, ANSWER_SECONDS at most), isn't asked again at every refresh of
+        the window. Until Nov 2026 a failure was asked again each time, and a keyring that didn't
+        answer held up the event loop for good."""
         key = (kind, name)
-        if key not in self._secret_cache:
-            try:
-                self._secret_cache[key] = creds.has_secret(kind, name)
-            except Exception:  # noqa: BLE001 - keyring locked/unavailable: asked again next time
-                return False
-        return self._secret_cache[key]
+        if key in self._secret_cache:
+            return self._secret_cache[key]
+        if 0 <= time.monotonic() - self._secret_failed.get(key, float("-inf")) < SECRET_RETRY_SECONDS:
+            return False
+        try:
+            found = creds.has_secret(kind, name)
+        except Exception:  # noqa: BLE001 - keyring locked/unavailable: asked again SECRET_RETRY_SECONDS on
+            self._secret_failed[key] = time.monotonic()
+            return False
+        self._secret_cache[key] = found
+        self._secret_failed.pop(key, None)
+        return found
 
     def _secrets_changed(self) -> None:
         self._secret_cache.clear()
+        self._secret_failed.clear()
+        self._keys_read.clear()
+
+    async def keyring_ready(self) -> None:
+        """Before a change to the secrets made on the event loop (a provider or a host saved or
+        deleted): the keyring asked off the loop first, as the change will ask it, so one that is
+        locked and waiting for its password, or doesn't answer, is said at once (UserError) with
+        nothing changed, and the loop isn't held up by it (creds.probe)."""
+        try:
+            await on_own_thread(creds.probe, name="datoolkit-keyring-probe")
+        except creds.NotAnswering as e:
+            raise UserError(f"Nothing was changed. {e}") from e
+
+    async def _key_off_loop(self, prov: Provider | None) -> None:
+        """The provider's API key, read off the event loop just before a request is built with it
+        (_client, _provider_key): what the keyring said, its error too, is taken from here for
+        KEY_READ_SECONDS. Until Nov 2026 every AI request asked the keyring on the loop, which a
+        keyring that didn't answer held up for good."""
+        if prov is None or is_training_url(prov.base_url):
+            return
+        try:
+            value = await on_own_thread(creds.get_secret, "provider", prov.name, name="datoolkit-keyring-read")
+        except Exception as e:  # noqa: BLE001 - raised where the key is asked for, as it would be
+            value = e
+        self._keys_read[prov.name] = (time.monotonic(), value)
+
+    def _stored_key(self, prov: Provider) -> str | None:
+        """The key the keyring holds for `prov`: as read off the loop for this request (_key_off_loop),
+        or asked now (creds bounds the call)."""
+        hit = self._keys_read.get(prov.name)
+        if hit and 0 <= time.monotonic() - hit[0] < KEY_READ_SECONDS:
+            if isinstance(hit[1], Exception):
+                raise hit[1]
+            return hit[1]
+        return creds.get_secret("provider", prov.name)
 
     @staticmethod
     def _keyring_said(e: Exception) -> str:
@@ -839,6 +946,7 @@ class Engine:
         try:
             if with_password:
                 creds.set_secret(config_mod.ADDRESS_SECRET, name, base_url)
+                self.cfg.kept_addresses[name] = base_url
             key = api_key or (creds.get_secret("provider", original_name) if renamed else None)
             if key and (api_key or renamed):
                 creds.set_secret("provider", name, key)
@@ -847,8 +955,10 @@ class Engine:
             # keyring) would lose it.
             if not with_password and (old is None or old.base_url != base_url or original_name != name):
                 creds.delete_secret(config_mod.ADDRESS_SECRET, name)
+                self.cfg.kept_addresses.pop(name, None)
             if original_name and original_name != name:
                 creds.delete_secret(config_mod.ADDRESS_SECRET, original_name)
+                self.cfg.kept_addresses.pop(original_name, None)
             if renamed:
                 creds.delete_secret("provider", original_name)
         except Exception as e:  # noqa: BLE001 - whatever the keyring raises: see _keyring_said
@@ -946,6 +1056,7 @@ class Engine:
         try:
             creds.delete_secret("provider", name)
             creds.delete_secret(config_mod.ADDRESS_SECRET, name)
+            self.cfg.kept_addresses.pop(name, None)
         except Exception as e:  # noqa: BLE001 - whatever the keyring raises: see _keyring_said
             self._secrets_changed()
             raise UserError(f"Provider not deleted. {self._keyring_said(e)}") from e
@@ -1068,6 +1179,7 @@ class Engine:
             raise UserError(f"Unknown provider {provider_name}")
         if refresh or provider_name not in self._models:
             client = None
+            await self._key_off_loop(prov)
             try:
                 if self._kind(prov) in ("tinfoil", "chutes"):
                     # their public lists, read without the key (none need be saved yet): Tinfoil's chat
@@ -1157,6 +1269,7 @@ class Engine:
         caps, error = {}, "it listed no models"
         try:
             self._secure(prov)
+            await self._key_off_loop(prov)
             key = self._provider_key_safe(prov)
             if kind in ("tinfoil", "chutes"):
                 caps = (await self._sealed_listing(prov))[1]
@@ -1467,6 +1580,7 @@ class Engine:
                     result = {"status": "verified", "kind": "tee", "model": model,
                               **(await self._attest_tee(prov, model)).to_dict()}
                 else:
+                    await self._key_off_loop(prov)
                     client = self._client(prov, model)
                     # a retired model is not attested
                     att = await (client.attest(model, fresh=True) if fresh else client.attest(model))
@@ -1509,6 +1623,7 @@ class Engine:
         went out under it. The client of an attestation made again, refused or not kept is
         closed (it waits for the reply checks still using it: llm/tee.py close)."""
         self._secure(prov)
+        await self._key_off_loop(prov)
         key = self._provider_key(prov) or ""
         make = self._tee_factory or tee_mod.TeeClient
         client = make(prov.base_url, key, model)
@@ -2619,7 +2734,7 @@ class Engine:
         user, domain = host.user, ""
         if "\\" in user:
             domain, user = user.split("\\", 1)
-        password = self._host_password(host)
+        password = await self._host_password_off_loop(host)
         from_keyring = bool(password)
         if not password:
             password = await self.ask_user(sid, f"RDP password for {host.user or 'the user'}@{host.host}",
@@ -2946,7 +3061,7 @@ class Engine:
             # the host asks again: what was typed for this session before was refused, so it isn't saved
             self._password_refused(sid)
         if sess and host and is_password and not other_host and not sess.used_stored_password:
-            stored = self._host_password(host)
+            stored = await self._host_password_off_loop(host)
             if stored:
                 sess.used_stored_password = sess.keyring_password = True
                 self.log("credential_supplied", session_id=sid, source="keyring")
@@ -2961,11 +3076,11 @@ class Engine:
         self.log("credential_prompt", session_id=sid, prompt=prompt, answered=answer is not None)
         return answer
 
-    def _get_secret_safe(self, kind: str, name: str) -> str | None:
+    def _get_secret_safe(self, kind: str, name: str, prov: Provider | None = None) -> str | None:
         """The secret, or None when the keyring can't be read. A provider's key that no HTTP header
         can carry raises UserError (netguard.key_problem), saying so without quoting it."""
         try:
-            value = creds.get_secret(kind, name)
+            value = self._stored_key(prov) if prov is not None else creds.get_secret(kind, name)
         except Exception:  # noqa: BLE001
             return None
         found = netguard.key_problem(value, name) if kind == "provider" else None
@@ -2978,17 +3093,27 @@ class Engine:
         HTTP header can carry (a line break, a zero-width space) raises UserError, which says so
         without quoting it; the HTTP library's own error quoted it whole. So does a key entered
         for another address than the provider has now (_key_problem): it is never given out."""
-        key = creds.get_secret("provider", prov.name)
+        key = self._stored_key(prov)
         found = netguard.key_problem(key, prov.name) or (self._key_problem(prov) if key else None)
         if found:
             raise UserError(found)
         return key
 
-    def _host_password(self, host: Host) -> str | None:
+    async def _host_password_off_loop(self, host: Host) -> str | None:
+        """_host_password, the keyring asked off the event loop (creds bounds the call)."""
+        try:
+            stored = await on_own_thread(creds.get_secret, "host", host.name, name="datoolkit-keyring-read")
+        except Exception:  # noqa: BLE001 - can't be read: the technician is asked
+            stored = None
+        return self._host_password(host, stored)
+
+    def _host_password(self, host: Host, stored: str | None | object = ...) -> str | None:
         """The password saved for `host`, or None: none saved, the keyring can't be read, or it was
         entered for another address than the host has now (_password_problem), when the technician
-        is asked instead, as with none saved, and told why once."""
-        stored = self._get_secret_safe("host", host.name)
+        is asked instead, as with none saved, and told why once. `stored`: what the keyring was
+        found to hold, when it was asked already (off the loop)."""
+        if stored is ...:
+            stored = self._get_secret_safe("host", host.name)
         problem = self._password_problem(host) if stored else None
         if problem:
             self.log("credential_held", host=host.name, was=host.password_for, now=config_mod.host_origin(host))
@@ -3015,7 +3140,7 @@ class Engine:
 
     def _provider_key_safe(self, prov: Provider) -> str | None:
         """_provider_key, or None when the keyring can't be read."""
-        key = self._get_secret_safe("provider", prov.name)
+        key = self._get_secret_safe("provider", prov.name, prov)
         found = self._key_problem(prov) if key else None
         if found:
             raise UserError(found)
@@ -3088,15 +3213,38 @@ class Engine:
         if not name:
             return
         try:
-            creds.set_secret("host", name, password)
-        except creds.KeyringUnavailable as e:   # used all the same, just not kept
-            self.emit("toast", level="error", text=f"The password for {name} wasn't saved. {e}")
+            asyncio.get_running_loop()
+        except RuntimeError:             # no event loop to keep it off (a script, a test): saved here
+            try:
+                creds.set_secret("host", name, password)
+            except creds.KeyringUnavailable as e:
+                self._password_not_saved(name, e)
+                return
+            self._password_saved(sid, name)
             return
+        # Off the event loop: this is called from a terminal's reader, on the loop, and until Nov 2026
+        # a keyring that didn't answer held up the loop, the window and every terminal with it, for good.
+        self._spawn(self._save_password(sid, name, password))
+
+    async def _save_password(self, sid: str, name: str, password: str) -> None:
+        try:
+            await on_own_thread(creds.set_secret, "host", name, password, name="datoolkit-keyring-write")
+        except Exception as e:  # noqa: BLE001 - creds' KeyringUnavailable, or the keyring's own
+            self._password_not_saved(name, e)
+            return
+        self._password_saved(sid, name)
+
+    def _password_not_saved(self, name: str, e: Exception) -> None:
+        """Used all the same, just not kept."""
+        self.emit("toast", level="error", text=f"The password for {name} wasn't saved. "
+                                               f"{e if isinstance(e, creds.KeyringUnavailable) else self._keyring_said(e)}")
+
+    def _password_saved(self, sid: str, name: str) -> None:
         self.log("credential_saved", session_id=sid, host=name)
         host = self.cfg.host(name)
         if host and host.password_for != config_mod.host_origin(host):
             host.password_for = config_mod.host_origin(host)        # for the address it was typed for
-            self._save()
+            self._save(quiet=True)       # saved since by another DA Toolkit: held here, written with the next save
         self._secrets_changed()
 
     def _password_refused(self, sid: str) -> None:
@@ -3764,6 +3912,7 @@ class Engine:
         whole = not self._overflowed and (not limit or view["total_tokens"] < limit["tokens"] * 0.9)
         sha = self._conv_sha(self.conv)
 
+        await self._key_off_loop(prov)
         client = self._client(prov, model)
         if isinstance(client, SEALED_CLIENTS):
             await client.attest(model)     # nothing is sent until the enclave has proved itself
@@ -4074,6 +4223,7 @@ class Engine:
         if not prov:
             raise UserError("Web search needs a NanoGPT provider.")
         self._secure(prov)
+        await self._key_off_loop(prov)
         key = self._provider_key_safe(prov)
         if not key:
             raise UserError(f"No API key stored for {prov.name}.")
@@ -4254,6 +4404,7 @@ class Engine:
             ids = self._models.get(prov.name)
             if ids is None:
                 try:
+                    await self._key_off_loop(prov)
                     ids = await self._client(prov).list_models()
                 except Exception as e:  # noqa: BLE001
                     raise UserError(f"Could not list {prov.name}'s models to pick the research model: {e}") from e
@@ -4285,6 +4436,7 @@ class Engine:
         and every request of the run went out under the attestation it began with. Each reply
         is checked with the client its own request went out under; what is returned (a list,
         read as _tee_guard's pair) is the attestation of the last request sent."""
+        await self._key_off_loop(prov)
         client = self._client(prov, model)
         if isinstance(client, SEALED_CLIENTS):
             await client.attest(model)
@@ -4521,6 +4673,7 @@ class Engine:
         return search_, fetch_, step
 
     async def _run_research(self, rec: dict, brief: str, prov: Provider, model: str, tier: str) -> str:
+        await self._key_off_loop(self._search_provider())
         search_, fetch_, step = self._research_tools(rec)
         checks: list[asyncio.Task] = []
         complete, tee = await self._research_complete(prov, model, tier, "research", checks)
@@ -4545,6 +4698,7 @@ class Engine:
                 + self._report_text(out.report))
 
     async def _run_page(self, rec: dict, url: str, prov: Provider, model: str, tier: str) -> str:
+        await self._key_off_loop(self._search_provider())
         _, fetch_, step = self._research_tools(rec)
         s = {"kind": "fetch", "urls": [url], "status": "running"}
         step(s)
@@ -4933,6 +5087,7 @@ class Engine:
             if similar_for:
                 await self._find_similar(similar_for)
             await self._caps_now(prov)
+            await self._key_off_loop(prov)
             client = self._client(prov, model)
             if isinstance(client, SEALED_CLIENTS):
                 # nothing is sent until the enclave has proved itself, and not to a model NanoGPT
@@ -5565,6 +5720,7 @@ class Engine:
                          if context.strip() else "The technician sent this image without a message."},
                         {"type": "image_url", "image_url": {"url": data_url}}]}]
         self.log("sent_to_ai", purpose="describe_image", provider=hprov.name, model=hmodel, tier=htier, file=name)
+        await self._key_off_loop(hprov)
         client = self._client(hprov, hmodel)
         sealed = ""
         try:
@@ -5722,6 +5878,7 @@ class Engine:
         case.log("sent_to_ai", purpose=purpose, provider=prov.name, model=model, tier=tier)
         replies: list | None = [] if tee else None
         try:
+            await self._key_off_loop(prov)
             text = await self._complete(self._client(prov, model), prov, model, messages, replies)
         except Exception as e:  # noqa: BLE001
             self._log_request(purpose, model, tier, system_prompt, messages[1:], {"error": shown_error(e)}, case=case)
@@ -5874,6 +6031,7 @@ class Engine:
         case.log("sent_to_ai", purpose="second_opinion", provider=prov.name, model=model, tier=tier, num=num, auto=auto)
         replies: list | None = [] if tee else None
         try:
+            await self._key_off_loop(prov)
             text = await self._complete(self._client(prov, model), prov, model, messages, replies)
         except Exception as e:  # noqa: BLE001
             self._log_request("second_opinion", model, tier, prompts.REVIEW_PROMPT, messages[1:], {"error": shown_error(e)},
