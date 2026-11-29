@@ -66,13 +66,24 @@ def private_dir(path: Path) -> Path:
 def tighten_dirs() -> None:
     """At start: make the config and data directories, and the directories in them (cases,
     baselines, research, tools, recipes), private; earlier versions made them with the
-    umask's permissions. Symbolic links are left alone: what they point to isn't ours."""
+    umask's permissions. Symbolic links are left alone: what they point to isn't ours, and
+    isn't looked at (a link is known as one without asking where it points, which may be a
+    share that has gone: is_dir() asked there first, on the event loop, and the app didn't
+    start, until Nov 2026). A directory that can't be tightened is left as it is."""
     for d in (config_dir(), data_dir()):
-        if d.is_dir() and not d.is_symlink():
+        try:
+            if d.is_symlink() or not d.is_dir():
+                continue
             private_dir(d)
-            for child in d.iterdir():
-                if child.is_dir() and not child.is_symlink():
+            children = list(d.iterdir())
+        except OSError:
+            continue
+        for child in children:
+            try:
+                if not child.is_symlink() and child.is_dir():
                     private_dir(child)
+            except OSError:
+                continue
 
 
 def write_atomic(path: Path, data: bytes, mode: int = 0o600) -> None:

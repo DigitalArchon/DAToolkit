@@ -16,6 +16,7 @@ from datetime import datetime
 from pathlib import Path
 
 from .config import data_dir, private_dir, write_atomic
+from .offloop import InOrder
 
 SENSITIVITIES = ("open", "confidential", "sovereign")
 # The file in a case's directory that the DA Toolkit which has the case open holds a lock on
@@ -23,6 +24,11 @@ SENSITIVITIES = ("open", "confidential", "sovereign")
 # (Case.load_backup).
 LOCK_NAME = ".lock"
 BACKUP_SUFFIX = ".bak"
+# How long a line of the case's logs is waited for, on the event loop (Case.log, Case.writes): a
+# disk that answers has written it by then; past that, the app goes on and it is written when the
+# case's folder answers
+LOG_WAIT_SECONDS = 1.0
+_writes_made = threading.Lock()         # Case.writes, made once per case
 
 
 class CaseInUse(Exception):
@@ -68,6 +74,7 @@ class Case:
     # counts those, once)
     messages: int | None = field(default=None, compare=False)
     _lock_fd: int | None = field(default=None, init=False, repr=False, compare=False)
+    _writes: InOrder | None = field(default=None, init=False, repr=False, compare=False)
 
     @classmethod
     def create(cls, name: str, sensitivity: str, notes: str = "", root: Path | None = None,
@@ -327,11 +334,28 @@ class Case:
         except CaseInUse:
             return False
 
+    @property
+    def writes(self) -> InOrder:
+        """The appends to the case's logs (events.jsonl, requests.jsonl), made in turn on a thread
+        of their own (offloop.InOrder): the case's folder may be on a share that has gone, and
+        an append there held up the event loop, the window and every terminal with it, for as
+        long as the share did (until Nov 2026)."""
+        with _writes_made:
+            if self._writes is None:
+                self._writes = InOrder("datoolkit-case-log")
+            return self._writes
+
     def log(self, event: str, **data) -> None:
+        """One line of the case's audit log, events.jsonl: written when this returns on a disk
+        that answers; past LOG_WAIT_SECONDS (a folder that doesn't), when the folder answers."""
         rec = {"ts": time.time(), "event": event, **data}
         line = utf8(json.dumps(rec, ensure_ascii=False, default=str) + "\n")
-        with (self.dir / "events.jsonl").open("ab") as f:
-            f.write(line)
+        path = self.dir / "events.jsonl"
+
+        def append() -> None:
+            with path.open("ab") as f:
+                f.write(line)
+        self.writes.do(append, LOG_WAIT_SECONDS, len(line))
 
     def transcript_path(self, session_id: str) -> Path:
         """Where a session's terminal transcript is written. Named by the whole id: cut to 40

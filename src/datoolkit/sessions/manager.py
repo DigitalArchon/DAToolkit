@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Callable
 
 from ..hostenv import host_env
+from ..offloop import InOrder
 from .ptyproc import PtyProcess
 from .ssh import jump_route
 
@@ -86,30 +87,53 @@ def _open_string(text: str) -> int:
     return found.start() if found else -1
 
 
+# How long a piece of a transcript is waited for, on the event loop (TranscriptWriter): a disk that
+# answers has written it by then; past that, the terminal goes on and it is written when the folder answers
+WRITE_WAIT_SECONDS = 1.0
+
+
 class TranscriptWriter:
-    """Appends an ANSI-stripped copy of terminal output to a log file."""
+    """Appends an ANSI-stripped copy of terminal output to a log file. The file is opened and
+    written on a thread of its own (offloop.InOrder), each piece in turn: the case's folder may be
+    on a share that has gone, and a write there waited, on the event loop, for as long as the
+    share did, every terminal and the window with it (until Nov 2026). On a disk that answers a
+    piece is written when write() returns; past WRITE_WAIT_SECONDS the terminal goes on, and the
+    transcript is written when the folder answers."""
 
     def __init__(self) -> None:
         self._decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
         self._pending = ""
-        self._file = None
+        self._on = False         # a file to write to (on the writer's thread: _file)
+        self._file = None        # the writer's thread's alone, as is _times
         self._times = None   # sidecar: "<unix time> <byte offset>" per write, for timeline replay
+        self._writes = InOrder("datoolkit-transcript")
 
     def open(self, path: Path | None) -> None:
         """Write to `path` from here on (another case's folder), or nowhere. What is held back
         goes with the output that follows it."""
-        self._close_files()
-        if path is not None:
-            self._file = path.open("a", encoding="utf-8")
-            try:
-                self._times = path.with_suffix(path.suffix + ".times").open("a", encoding="utf-8")
-            except OSError:
-                self._close_files()
-                raise
+        def reopen() -> None:
+            self._close_files()
+            if path is not None:
+                self._file = path.open("a", encoding="utf-8")
+                try:
+                    self._times = path.with_suffix(path.suffix + ".times").open("a", encoding="utf-8")
+                except OSError:
+                    self._close_files()
+                    raise
+        self._on = path is not None
+        try:
+            self._writes.do(reopen, WRITE_WAIT_SECONDS)
+        except OSError:
+            self._on = False
+            raise
 
     def write(self, data: bytes) -> None:
-        if self._file is None:
+        if not self._on:
             return
+        late = self._writes.late_error
+        if isinstance(late, OSError):       # a piece written after nobody waited for it any more
+            self._writes.late_error = None
+            raise late
         text = self._pending + self._decoder.decode(data)
         # hold back an escape sequence split across reads: a string (window titles run long)
         # until its end arrives, up to 4 KB; any other up to 64 characters
@@ -128,11 +152,16 @@ class TranscriptWriter:
         text = re.sub(r"[\x00-\x08\x0b-\x1f\x7f]", "", text)
         if not text:
             return
-        self._file.write(text)
-        self._file.flush()
-        if self._times:
-            self._times.write(f"{time.time():.3f} {self._file.tell()}\n")
-            self._times.flush()
+
+        def put() -> None:
+            if self._file is None:
+                return
+            self._file.write(text)
+            self._file.flush()
+            if self._times:
+                self._times.write(f"{time.time():.3f} {self._file.tell()}\n")
+                self._times.flush()
+        self._writes.do(put, WRITE_WAIT_SECONDS, len(text))
 
     def close(self) -> None:
         """The session has ended: what was being held back is written, since nothing will come
@@ -140,7 +169,7 @@ class TranscriptWriter:
         output) held back up to 4 KB of what followed, the error that ended the session among
         it, and that text was dropped here until Nov 2026. Only the introducer itself, or the
         start of a sequence with nothing after it, is left out."""
-        if self._file:
+        if self._on:
             held, self._pending = self._pending + self._decoder.decode(b"", final=True), ""
             self._decoder.reset()
             if _INTRODUCER.match(held):
@@ -150,12 +179,17 @@ class TranscriptWriter:
                     self._put(held)
             except OSError:              # a full disk: the session still closes
                 pass
-        self._close_files()
+        self._shut()
 
     def give_up(self) -> None:
         """The file can't be written: nothing more is tried for it."""
         self._pending = ""
-        self._close_files()
+        self._shut()
+
+    def _shut(self) -> None:
+        """No more writes: the files closed after those before (_close_files never raises)."""
+        self._on = False
+        self._writes.do(self._close_files, WRITE_WAIT_SECONDS)
 
     def _close_files(self) -> None:
         """Never raises: closing a file writes what it still holds, which a full disk refuses

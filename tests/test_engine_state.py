@@ -160,3 +160,140 @@ async def test_the_case_state_is_written_off_the_event_loop_and_a_folder_that_do
     state = json.loads((engine.case.dir / "state.json").read_text())
     assert state["hypotheses"][0]["text"] == "change 3", "the newest written once the folder answers"
     assert len(written_on) == 2, "the one in between dropped for it"
+
+
+def _within(seconds, fn, *args):
+    """How long fn(*args) took, run on a thread of its own; None when it hadn't returned in `seconds` (it is left
+    to return once what it waits on answers)."""
+    import threading
+    import time
+
+    started, done = time.monotonic(), threading.Event()
+    threading.Thread(target=lambda: (fn(*args), done.set()), daemon=True).start()
+    return time.monotonic() - started if done.wait(seconds) else None
+
+
+def _stalled_file(path):
+    """`path` as a file whose open for writing waits in the kernel, as one on a share that has gone does: a FIFO
+    nothing reads. Returns what lets it go (a reader opened, then closed: the writer's open returns, and its
+    write fails or goes nowhere)."""
+    import os
+
+    path.unlink(missing_ok=True)
+    os.mkfifo(path)
+
+    def let_go():
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        return fd
+    return let_go
+
+
+async def test_the_case_logs_are_appended_off_the_event_loop_and_a_folder_that_doesnt_answer_doesnt_stop_it(
+        env, monkeypatch):  # noqa: F811
+    """events.jsonl (every step of the case) and requests.jsonl (every request to a model) were appended to on
+    the event loop: a case folder on a share that had gone held the window and every terminal up for as long as
+    the share did, measured live: 130 seconds on a CIFS share, for good on a hard NFS mount (Nov 2026)."""
+    import os
+
+    from datoolkit import case as case_mod
+    from datoolkit import engine as engine_mod
+
+    engine, _, events = env
+    engine.new_case("stalled logs", "open")
+    folder = engine.case.dir
+    monkeypatch.setattr(case_mod, "LOG_WAIT_SECONDS", 0.2, raising=False)
+    monkeypatch.setattr(engine_mod, "LOG_WAIT_SECONDS", 0.2, raising=False)
+    let_go = _stalled_file(folder / "events.jsonl")
+    reader = None
+    try:
+        took = _within(3, engine.log, "one")                   # waited for a short while only
+        assert took is not None and took < 1
+        for n in (2, 3):
+            took = _within(3, lambda n=n: engine.log("more", n=n))  # not waited for at all while it is stuck
+            assert took is not None and took < 0.1
+        took = _within(3, engine._log_request, "chat", "m", "open", "system",
+                       [{"role": "user", "content": "Glass Harbor"}], {"content": "ok"})
+        assert took is not None and took < 0.1                 # after the log's lines, not on the loop either
+        assert not (folder / "requests.jsonl").exists()        # not written ahead of the lines before it
+    finally:
+        reader = let_go()                                      # the folder answers again
+    try:
+        assert engine.case.writes.idle(5)
+        lines = []
+        while True:
+            try:
+                chunk = os.read(reader, 65536)
+            except BlockingIOError:
+                break
+            if not chunk:
+                break
+            lines += chunk.decode().splitlines()
+        assert [line.count('"event"') for line in lines] == [1, 1, 1] and '"n": 3' in lines[-1], "every line, in order"
+        assert (folder / "requests.jsonl").read_text().count('"purpose": "chat"') == 1
+        assert not [e for e in events if e["type"] == "toast" and "request log" in e.get("text", "")]
+    finally:
+        os.close(reader)
+
+
+def test_a_transcript_whose_folder_doesnt_answer_doesnt_hold_up_its_terminal(tmp_path, monkeypatch):
+    """A session's transcript was opened and written to on the event loop: a case folder on a share that had
+    gone held up every terminal and the window with it at the next bit of output."""
+    import os
+
+    from datoolkit.sessions import manager
+
+    monkeypatch.setattr(manager, "WRITE_WAIT_SECONDS", 0.2, raising=False)
+    path = tmp_path / "term-x.log"
+    let_go = _stalled_file(path)
+    w = manager.TranscriptWriter()
+    try:
+        took = _within(3, w.open, path)                        # its open waits in the kernel: let go of
+        assert took is not None and took < 1
+        for word in (b"Glass ", b"Harbor\r\n"):
+            took = _within(3, w.write, word)
+            assert took is not None and took < 0.1
+    finally:
+        reader = let_go()
+    try:
+        assert w._writes.idle(5)
+        got = b""
+        while True:
+            try:
+                chunk = os.read(reader, 65536)
+            except BlockingIOError:
+                break
+            if not chunk:
+                break
+            got += chunk
+        assert got == b"Glass Harbor\n", "written once the folder answered, in order"
+    finally:
+        os.close(reader)
+        w.close()
+
+
+def test_a_link_in_the_data_folder_to_a_share_that_has_gone_doesnt_stop_the_start(tmp_path, monkeypatch):
+    """tighten_dirs asked each folder in the data folder whether it was one before asking whether it was a link:
+    a link to a share that had gone (cases kept on a NAS) made the start fail, "Host is down", and the app
+    didn't open (measured live on CIFS, Nov 2026); on a hard NFS mount it would have waited for good."""
+    import errno
+    import os
+    from pathlib import Path
+
+    from datoolkit import config
+
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "c"))
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "d"))
+    data = config.data_dir()
+    data.mkdir(parents=True)
+    (data / "tools").mkdir(mode=0o755)
+    gone = tmp_path / "nas" / "cases"
+    (data / "cases").symlink_to(gone)
+    real_is_dir = Path.is_dir
+
+    def is_dir(self):
+        if self == data / "cases":                            # where it points doesn't answer
+            raise OSError(errno.EHOSTDOWN, "Host is down", str(self))
+        return real_is_dir(self)
+    monkeypatch.setattr(Path, "is_dir", is_dir)
+    config.tighten_dirs()
+    assert (os.stat(data / "tools").st_mode & 0o777) == 0o700, "the others tightened all the same"

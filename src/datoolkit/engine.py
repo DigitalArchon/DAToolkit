@@ -29,7 +29,7 @@ from . import config as config_mod
 from . import creds, recipes, search, tools_cache
 from .offloop import LatestWriter, TimedOut, on_own_thread
 from . import export as export_mod
-from .case import SENSITIVITIES, Case, _slug, clean_text, fence, utf8
+from .case import LOG_WAIT_SECONDS, SENSITIVITIES, Case, _slug, clean_text, fence, utf8
 from .config import Config, Host, Provider, data_dir, private_dir
 from .llm import prompts
 from .llm.client import SENSITIVITY_TIERS, LLMClient, detect_tier, is_private_mode
@@ -601,8 +601,10 @@ class Engine:
         await self.sessions.wait_closed()
         await self.bridge.stop()
         if self.case:
-            try:                         # its last state written first, if its folder answers
-                await on_own_thread(self._state_writer.idle, 2.0, seconds=3, name="datoolkit-case-state-flush")
+            case = self.case
+            try:                         # its last state and log lines written first, if its folder answers
+                await on_own_thread(lambda: self._state_writer.idle(2.0) and case.writes.idle(1.0), seconds=3,
+                                    name="datoolkit-case-state-flush")
             except Exception:  # noqa: BLE001 - not written: Quit goes on
                 pass
             self.case.unlock()           # the case is another DA Toolkit's to open from here on
@@ -5805,9 +5807,16 @@ class Engine:
             rec["conv_index"] = conv_index
         rec["messages"] = self.scrub_messages(messages)
         rec["response"] = response
+        line = utf8(json.dumps(rec, ensure_ascii=False) + "\n")
+        path = case.dir / "requests.jsonl"
+
+        def append() -> None:
+            with path.open("ab") as f:
+                f.write(line)
         try:
-            with (case.dir / "requests.jsonl").open("ab") as f:
-                f.write(utf8(json.dumps(rec, ensure_ascii=False) + "\n"))
+            # after the case's audit log's lines, on its own thread (Case.writes): not on the event
+            # loop, where a case folder on a share that had gone held everything up (until Nov 2026)
+            case.writes.do(append, LOG_WAIT_SECONDS, len(line))
         except OSError as e:
             self.emit("toast", level="error", text=f"Could not write the request log: {e}")
 
