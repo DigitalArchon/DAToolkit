@@ -169,10 +169,13 @@ async def test_a_model_list_that_couldnt_be_read_is_asked_for_again_not_kept(env
     await engine._caps_http.aclose()
 
 
-def test_private_mode_body_carries_settings_and_glm_thinking_follows_effort():
+def test_private_mode_body_carries_settings_and_glm_always_thinks():
+    """GLM-5.3 sent thinking false and "none" reasoned at its default, max (live, Dec 2026): it always thinks,
+    at low for "none" (tests/test_private_shaping.py has every family and level)."""
     body = shape_body("private/glm-5-3", "glm-5-3", [{"role": "user", "content": "x"}], None, "s",
                       {"temperature": 0.3, "reasoning_effort": "none", "seed": 7})
-    assert body["temperature"] == 0.3 and body["seed"] == 7 and body["chat_template_kwargs"] == {"thinking": False}
+    assert body["temperature"] == 0.3 and body["seed"] == 7 and body["chat_template_kwargs"] == {"thinking": True}
+    assert body["reasoning_effort"] == "low"
     body = shape_body("private/glm-5-3", "glm-5-3", [], None, "s", {"reasoning_effort": "low"})
     assert body["chat_template_kwargs"] == {"thinking": True} and body["reasoning_effort"] == "low"
 
