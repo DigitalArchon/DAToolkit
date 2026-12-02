@@ -911,19 +911,19 @@ Settings → Model sets what goes with every request: temperature (default 0.3),
 (default medium), max output tokens, top-p, frequency and presence penalty, and seed. Blank
 means the model's own default. Reasoning effort is sent only to reasoning models and is moved
 to the nearest level each model accepts (Kimi and GLM take low / high / max; Opus low to max),
-the cheaper of two as near, but never to none, which would turn reasoning off. The same
-settings apply through NanoGPT Private Mode, where the level goes as chosen and each `private/`
-model is sent it the way NanoGPT's own client sends it, so that none reasons more than asked:
-GLM-5.3 and Kimi K3 always reason, at low for none, minimal and low, high for medium and high,
-and max only for extra high and max (Kimi keeps its own sampling settings); DeepSeek V4.1 Flash
-reasons only when asked to; Gemma 4 31B above low, and always as `gemma4-31b:thinking`; Inkling
-2 Small at the level asked, and not at all for none. A private Kimi K3 or GLM-5.3 is also given
-back what it reasoned before each of its earlier replies, as NanoGPT's client does. A model
-that refuses the level it was sent and names the ones it takes is asked once more with the
-nearest of those, and sent it from then on; a note in the chat says so. On Anthropic's API,
-effort goes as Anthropic's own (none and minimal become low: its newer models always think),
-and temperature and top-p go only to models that take them; frequency and presence penalty and
-seed aren't Anthropic settings.
+the higher of two as near (medium goes as high on a model with no medium), but never to none,
+which would turn reasoning off. The same settings apply through NanoGPT Private Mode, where the
+level goes as chosen and each `private/` model is sent it the way NanoGPT's own client sends
+it, so that none reasons more than asked: GLM-5.3 and Kimi K3 always reason, at low for none,
+minimal and low, high for medium and high, and max only for extra high and max (Kimi keeps its
+own sampling settings); DeepSeek V4.1 Flash reasons only when asked to; Gemma 4 31B above low,
+and always as `gemma4-31b:thinking`; Inkling 2 Small at the level asked, and not at all for
+none. A private Kimi K3 or GLM-5.3 is also given back what it reasoned before each of its
+earlier replies, as NanoGPT's client does. A model that refuses the level it was sent and names
+the ones it takes is asked once more with the nearest of those, and sent it from then on; a
+note in the chat says so. On Anthropic's API, effort goes as Anthropic's own (none and minimal
+become low: its newer models always think), and temperature and top-p go only to models that
+take them; frequency and presence penalty and seed aren't Anthropic settings.
 
 **Prompt caching** (Settings → Model, default on for 1 hour): Claude models through NanoGPT
 or Anthropic (Open cases) reuse the conversation each request already sent, so later requests in a case

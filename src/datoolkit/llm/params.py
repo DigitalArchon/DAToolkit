@@ -63,14 +63,16 @@ LEVELS = ("low", "medium", "high", "xhigh", "max")
 
 def nearest_effort(want: str, supported: list[str]) -> str:
     """The level a model that takes `supported` (empty: not known) is sent for `want`: itself if it
-    takes it, else the nearest it does, the cheaper of two as near (medium as low where there's no
-    medium: deliberate, Oct 2026). Never "none" for a level that isn't: that turns reasoning off
-    (low on a model listing none, high and max goes as high)."""
+    takes it, else the nearest it does, the higher of two as near: the technician asked for more,
+    not less (medium as high where there's no medium, xhigh as max where there's no xhigh, as every
+    sibling app and Private Mode's shaping round it; until Dec 2026 the cheaper, and medium went as
+    low). Never "none" for a level that isn't: that turns reasoning off (low on a model listing none,
+    high and max goes as high)."""
     choices = [e for e in supported or () if e in EFFORTS and (e != "none" or want == "none")]
     if not choices or want in choices or want not in EFFORTS:
         return want
     i = EFFORTS.index(want)
-    return min(choices, key=lambda e: (abs(EFFORTS.index(e) - i), EFFORTS.index(e)))
+    return min(choices, key=lambda e: (abs(EFFORTS.index(e) - i), -EFFORTS.index(e)))
 
 
 def efforts_named(error: str, sent: str | None) -> tuple[str, ...]:

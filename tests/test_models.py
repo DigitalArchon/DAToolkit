@@ -47,10 +47,10 @@ def test_generation_settings_validate_and_shape_per_model():
     for bad in ({"temperature": 3}, {"reasoning_effort": "turbo"}, {"seed": "x"}):
         with pytest.raises(ValueError):
             params.validate(bad)
-    assert params.nearest_effort("medium", ["low", "high", "max"]) == "low"     # tie: the cheaper one
-    assert params.nearest_effort("xhigh", ["low", "high", "max"]) == "high"
+    assert params.nearest_effort("medium", ["low", "high", "max"]) == "high"    # tie: the higher one
+    assert params.nearest_effort("xhigh", ["low", "high", "max"]) == "max"
     kimi = capabilities.lookup(capabilities.parse(DETAILED), "private/kimi-k3")
-    assert params.for_model({"temperature": 0.3, "reasoning_effort": "medium"}, kimi) == {"temperature": 0.3, "reasoning_effort": "low"}
+    assert params.for_model({"temperature": 0.3, "reasoning_effort": "medium"}, kimi) == {"temperature": 0.3, "reasoning_effort": "high"}
     # unknown capabilities: sampling only, never an effort a model might reject
     assert params.for_model({"temperature": 0.3, "reasoning_effort": "low"}, None) == {"temperature": 0.3}
     opus = capabilities.lookup(capabilities.parse(DETAILED), "anthropic/claude-opus-5.5")
@@ -58,13 +58,14 @@ def test_generation_settings_validate_and_shape_per_model():
 
 
 def test_the_nearest_effort_never_turns_reasoning_off_and_refusals_name_what_a_model_takes():
-    # ties still go to the cheaper level (deliberate, Oct 2026), but never to "none": low on a
+    # ties go to the higher level (until Dec 2026 the cheaper), and never to "none": low on a
     # model listing none, high and max (NanoGPT's deepseek/deepseek-v4-pro) went as none
     assert params.nearest_effort("low", ["none", "high", "max"]) == "high"
-    assert params.nearest_effort("medium", ["none", "low", "high"]) == "low"
+    assert params.nearest_effort("medium", ["none", "low", "high"]) == "high"
+    assert params.nearest_effort("low", ["none", "medium"]) == "medium"
+    assert params.nearest_effort("minimal", ["none", "low", "high"]) == "low"
     assert params.nearest_effort("none", ["none", "low"]) == "none"
     assert params.nearest_effort("medium", ["none"]) == "medium"          # nothing else listed: as asked
-    assert params.nearest_effort("medium", ["low", "high", "max"]) == "low"
     kimi = ('Private Mode request failed (HTTP 400): {"error":{"message":"Kimi K3 supports thinking_effort values: '
             'low, high, max (parameter=thinking_effort, value=medium)"}}')
     deepseek = "DeepSeek V4.1 reasoning_effort must be low, high, xhigh, max, or an integer within [1, 100]"
@@ -112,13 +113,13 @@ async def test_a_model_that_refuses_an_effort_and_names_those_it_takes_is_sent_t
                        sse(({"role": "assistant", "content": "Again."}, "stop"))]
     engine.send("hi")
     await wait_turn(engine)
-    assert [r.get("reasoning_effort") for r in fake.requests] == ["medium", "low"]      # asked once more
+    assert [r.get("reasoning_effort") for r in fake.requests] == ["medium", "high"]     # asked once more
     assert engine.chat[-1]["text"] == "Hello." and not engine._last_turn_error
-    assert any("doesn't take the medium reasoning effort (it takes low, high, xhigh, max), so it is sent low"
+    assert any("doesn't take the medium reasoning effort (it takes low, high, xhigh, max), so it is sent high"
                in e.get("text", "") for e in engine.chat if e["kind"] == "note")
     engine.send("and now?")
     await wait_turn(engine)
-    assert [r.get("reasoning_effort") for r in fake.requests] == ["medium", "low", "low"]   # from then on
+    assert [r.get("reasoning_effort") for r in fake.requests] == ["medium", "high", "high"]   # from then on
     prov = engine.cfg.provider("Fake")
     # a refusal naming only the level sent, or no levels, isn't one to learn from
     assert engine._learn_unsupported(prov, "m", {"reasoning_effort": "low"}, RuntimeError("effort low is too low")) is None
@@ -168,7 +169,7 @@ async def test_a_model_list_that_couldnt_be_read_is_asked_for_again_not_kept(env
     engine.send("again")
     await wait_turn(engine)
     assert listing.asked == 2 and engine.caps_for(prov, "z-ai/glm-5.3")["efforts"] == ["low", "high", "max"]
-    assert fake.requests[-1]["reasoning_effort"] == "low"                      # this very request
+    assert fake.requests[-1]["reasoning_effort"] == "high"                     # this very request: medium, rounded up
     # a list read once is kept when a later read fails
     listing.down = True
     assert await engine._load_caps(prov) is True and engine.caps_for(prov, "z-ai/glm-5.3")
