@@ -1,8 +1,10 @@
 """How much each private model reasons: the body Tinfoil's router is sent for each model family and
 each level the technician may choose, as NanoGPT's proxy shapes it and by SealedLore's rules
-(llm/private_mode.py shape_body), and the engine's side of it (the level as chosen)."""
+(llm/private_mode.py shape_body), and the engine's side of it (the level as chosen, and the reply's
+own reasoning kept for the models given it back)."""
 
 import asyncio
+import json
 
 import pytest
 
@@ -153,6 +155,8 @@ async def test_the_sealed_body_is_the_shaped_one(model, upstream, effort):
 
 # ------------------------------------------------------------------ the engine's side
 
+REASONED = (chunk({"role": "assistant", "reasoning_content": "Probably /var/log."}) + chunk({"content": "Look at /var."})
+            + chunk({}, "stop") + "data: [DONE]\n\n")
 ANSWERED = chunk({"role": "assistant", "content": "Done."}) + chunk({}, "stop") + "data: [DONE]\n\n"
 
 
@@ -186,3 +190,25 @@ async def test_the_engine_sends_a_private_model_the_level_as_chosen(env, monkeyp
     await turn(engine, "disk full?")
     assert asked and set(asked) == {effort}
     assert relay.requests[0][0]["reasoning_effort"] == GLM[effort]
+
+
+@pytest.mark.parametrize("model, upstream, kept", [("private/kimi-k3-1-pro", "kimi-k3-1-pro", True),
+                                                   ("private/deepseek-v4-1-flash", "deepseek-v4-1-flash", False)])
+async def test_the_engine_keeps_a_replys_own_reasoning_for_the_next_request(env, monkeypatch, model, upstream, kept):  # noqa: F811
+    """Until Dec 2026 none was kept: Kimi K3 lost its reasoning between turns, which the proxy gives back."""
+    engine, _, _ = env
+    relay = Relay(replies=[(200, REASONED), (200, ANSWERED)], upstream=upstream, listed=sorted(set(LISTED) | {model}))
+    sealed = relay.client()
+    monkeypatch.setattr(engine, "_client", lambda prov, model="": sealed)
+    engine.new_case("o", "open")
+    engine.select_model("Fake", model)
+    await turn(engine, "disk full?")
+    await turn(engine, "and now?")
+    assert len(relay.requests) == 2
+    assistant = [m for m in relay.requests[1][0]["messages"] if m["role"] == "assistant"]
+    assert [m.get("reasoning_content") for m in assistant] == (["Probably /var/log."] if kept else [None])
+    # kept on the conversation as the reply's own, and no other request carries it
+    assert [m.get("reasoning_content") for m in engine.conv if m["role"] == "assistant"][-2] == "Probably /var/log."
+    from datoolkit.llm.client import openai_messages
+    assert not any("reasoning_content" in m for m in openai_messages(engine.conv))
+    json.dumps(engine.conv)

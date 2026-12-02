@@ -42,8 +42,9 @@ is https unless it is on this computer or its local network (see [Network rules]
 
 Settings → AI providers holds each provider's address and key (see the manual's
 [AI providers](../MANUAL.md#ai-providers)). Each request to the chat model carries the system
-prompt, the conversation so far, the case's state (sessions, queue, hypotheses) and the tool
-definitions, with your key. The same goes, each with its own purpose, to the vision helper (an
+prompt, the conversation so far (for a private Kimi K3 or GLM-5.3, with what it reasoned before
+each earlier reply, as NanoGPT's own client sends it), the case's state (sessions, queue,
+hypotheses) and the tool definitions, with your key. The same goes, each with its own purpose, to the vision helper (an
 image and the message it came with), the second-opinion reviewer (the command with its risk
 label, stated purpose and rollback, what the local rules flagged on it, the case's name and
 notes, the session it is for and the hypotheses; never the conversation or the proposer's

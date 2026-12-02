@@ -5567,6 +5567,13 @@ class Engine:
                              "prefix_sha": result.prefix_sha}
         if getattr(result, "state_sent", ""):
             msg["state_before"] = result.state_sent
+        reasoning = getattr(result, "reasoning", "")
+        if isinstance(reasoning, str) and reasoning and msg.get("native") is None:
+            # the reply's own reasoning, for a model that is given it back with the history (a private Kimi
+            # K3 or GLM-5.3, as NanoGPT's proxy does: llm/private_mode.py shape_body); every other request
+            # leaves it out (llm/client.py openai_messages), and an Anthropic turn carries its own
+            # (until Dec 2026 none was kept)
+            msg["reasoning_content"] = reasoning
         if result.tool_calls:
             msg["tool_calls"] = [{"id": c.id, "type": "function",
                                   "function": {"name": c.name, "arguments": c.arguments or "{}"}}
