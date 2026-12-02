@@ -7,11 +7,12 @@ level the model accepts (Kimi and GLM take low/high/max; Opus takes low..max).
 
 Measured live (Nov 8 2026, by DA Private Coder): a private model refuses a level it doesn't take
 with HTTP 400 (private Kimi K3 takes only low, high and max; private DeepSeek V4.1 Flash low, high,
-xhigh and max), or takes it and ignores it (private GLM-5.3 then reasons at its default, max).
-NanoGPT's listing of a private model's TEE twin doesn't hold for the private build (it lists medium
-for TEE/deepseek-v4.1-flash), so a private model is held to the levels every private model takes
-(PRIVATE_EFFORTS). And a model that refuses the level it was sent and names those it takes is sent
-the nearest of those from then on (`efforts_named`). From DA Vibe Manager's copy of this module."""
+xhigh and max), or takes it and ignores it (private GLM-5.3 then reasons at its default, max). So a
+private model is sent the level as chosen, and llm/private_mode.py shape_body puts it where each
+family reads it, at a level it takes (from Dec 2026; until then every private model was held to low,
+high and max here, and "none" and "medium" both went as low). And a model that refuses the level it
+was sent and names those it takes is sent the nearest of those from then on (`efforts_named`). From
+DA Vibe Manager's copy of this module."""
 
 from __future__ import annotations
 
@@ -58,8 +59,6 @@ def validate(data: dict) -> dict:
 
 # the levels a refusal may name, least to most (DA Vibe Manager's LEVELS)
 LEVELS = ("low", "medium", "high", "xhigh", "max")
-# what every private model takes (Kimi K3 only these; GLM-5.3 ignores others; DeepSeek V4.1 Flash also xhigh)
-PRIVATE_EFFORTS = ("low", "high", "max")
 
 
 def nearest_effort(want: str, supported: list[str]) -> str:

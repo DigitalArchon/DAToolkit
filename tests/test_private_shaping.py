@@ -1,12 +1,16 @@
 """How much each private model reasons: the body Tinfoil's router is sent for each model family and
 each level the technician may choose, as NanoGPT's proxy shapes it and by SealedLore's rules
-(llm/private_mode.py shape_body)."""
+(llm/private_mode.py shape_body), and the engine's side of it (the level as chosen)."""
+
+import asyncio
 
 import pytest
 
+from datoolkit.llm import private_mode as _private_mode
 from datoolkit.llm.private_mode import KIMI_MAX_TOKENS, KIMI_MAX_TOKENS_AT_MAX, shape_body
 
-from test_private_mode import LISTED, Relay
+from test_engine import env  # noqa: F401
+from test_private_mode import LISTED, Relay, chunk
 
 LEVELS = [None, "none", "minimal", "low", "medium", "high", "xhigh", "max"]
 SAMPLING = {"temperature": 0.3, "top_p": 0.9, "frequency_penalty": 0.1, "presence_penalty": 0.1, "seed": 7}
@@ -145,3 +149,40 @@ async def test_the_sealed_body_is_the_shaped_one(model, upstream, effort):
     expected = shaped(model, upstream, effort, messages=HISTORY)
     assert {k: v for k, v in body.items() if k != "user_cache_secret"} == \
         {k: v for k, v in expected.items() if k != "user_cache_secret"}
+
+
+# ------------------------------------------------------------------ the engine's side
+
+ANSWERED = chunk({"role": "assistant", "content": "Done."}) + chunk({}, "stop") + "data: [DONE]\n\n"
+
+
+async def turn(engine, text):
+    engine.send(text)
+    for _ in range(500):
+        if not engine.busy:
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError("the turn didn't end")
+
+
+@pytest.mark.parametrize("effort", ["none", "medium"])
+async def test_the_engine_sends_a_private_model_the_level_as_chosen(env, monkeypatch, effort):  # noqa: F811
+    """Every private model was held to low, high and max first, the nearest and cheaper: "none" and the default
+    "medium" both went as low. The level reaches the shaper as chosen, and GLM is sent low and high."""
+    engine, _, _ = env
+    relay = Relay(replies=[(200, ANSWERED)])
+    sealed = relay.client()
+    monkeypatch.setattr(engine, "_client", lambda prov, model="": sealed)
+    asked = []
+    real = _private_mode.shape_body
+
+    def spy(model, upstream, messages, tools, secret, params=None):
+        asked.append((params or {}).get("reasoning_effort"))
+        return real(model, upstream, messages, tools, secret, params)
+    monkeypatch.setattr(_private_mode, "shape_body", spy)
+    engine.cfg.settings.generation = {"reasoning_effort": effort}
+    engine.new_case("o", "open")
+    engine.select_model("Fake", "private/glm-5-3")
+    await turn(engine, "disk full?")
+    assert asked and set(asked) == {effort}
+    assert relay.requests[0][0]["reasoning_effort"] == GLM[effort]

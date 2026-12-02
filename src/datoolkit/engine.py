@@ -1459,10 +1459,13 @@ class Engine:
         learned = self._efforts.get((prov.name, model))
         if caps and learned:
             caps = {**caps, "efforts": list(learned)}       # what it said it takes, refusing another
-        elif caps and is_private_mode(model):
-            # every private model takes these; its TEE twin's listing doesn't hold for it (private
-            # DeepSeek V4.1 Flash refuses medium, which NanoGPT lists for TEE/deepseek-v4.1-flash)
-            caps = {**caps, "efforts": list(params_mod.PRIVATE_EFFORTS)}
+        elif is_private_mode(model) and (caps is None or caps.get("reasoning")):
+            # the level as chosen: private_mode.shape_body puts it where each family reads it, at a level
+            # it takes, never more than asked and "none" as the least it has. Until Dec 2026 every private
+            # model was held to low, high and max first, the nearest and cheaper, so "none" and the default
+            # "medium" both went as low (and a GLM sent "none" by itself reasoned at max). A model whose
+            # capabilities aren't known is sent it too: sent no level, GLM and Kimi reason at max.
+            caps = {**(caps or {}), "reasoning": True, "efforts": []}
         out = params_mod.for_model(self.cfg.settings.generation or {}, caps)
         out.update(routing.body(self._kind(prov), self._route(prov, model)))
         for key in self._unsupported.get((prov.name, model), ()):

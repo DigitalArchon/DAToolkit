@@ -64,7 +64,7 @@ def test_the_nearest_effort_never_turns_reasoning_off_and_refusals_name_what_a_m
     assert params.nearest_effort("medium", ["none", "low", "high"]) == "low"
     assert params.nearest_effort("none", ["none", "low"]) == "none"
     assert params.nearest_effort("medium", ["none"]) == "medium"          # nothing else listed: as asked
-    assert params.nearest_effort("medium", list(params.PRIVATE_EFFORTS)) == "low"
+    assert params.nearest_effort("medium", ["low", "high", "max"]) == "low"
     kimi = ('Private Mode request failed (HTTP 400): {"error":{"message":"Kimi K3 supports thinking_effort values: '
             'low, high, max (parameter=thinking_effort, value=medium)"}}')
     deepseek = "DeepSeek V4.1 reasoning_effort must be low, high, xhigh, max, or an integer within [1, 100]"
@@ -80,17 +80,23 @@ PRIVATE_TWIN = [{"id": "TEE/deepseek-v4.1-flash", "capabilities": {"vision": Tru
                  "reasoning_efforts": ["none", "low", "medium", "high", "max"]}]
 
 
-async def test_a_private_model_takes_the_private_efforts_not_its_tee_twins(env):  # noqa: F811
-    """NanoGPT lists medium for TEE/deepseek-v4.1-flash; the private build refuses it (HTTP 400,
-    every request: the chat model's and the vision helper's)."""
+async def test_a_private_model_is_sent_the_level_as_chosen_for_its_shaper(env):  # noqa: F811
+    """Every private model was held to low, high and max, the nearest and cheaper: "none" and the default
+    "medium" both went as low. The level goes as chosen and private_mode.shape_body puts it where the family
+    reads it (private DeepSeek V4.1 Flash refused medium at the top level: it is sent in its template now)."""
     engine, _, _ = env
     engine._caps["Fake"] = capabilities.parse(PRIVATE_TWIN)
     prov = engine.cfg.provider("Fake")
+    for effort in ("none", "minimal", "low", "medium", "high", "xhigh", "max"):
+        engine.cfg.settings.generation = {"reasoning_effort": effort}
+        assert engine._params(prov, "private/deepseek-v4-1-flash")["reasoning_effort"] == effort
+        assert engine._params(prov, "private/glm-5-3")["reasoning_effort"] == effort      # capabilities not known
     engine.cfg.settings.generation = {"reasoning_effort": "medium"}
     assert engine._params(prov, "TEE/deepseek-v4.1-flash")["reasoning_effort"] == "medium"   # its listing holds there
-    assert engine._params(prov, "private/deepseek-v4-1-flash")["reasoning_effort"] == "low"
-    engine.cfg.settings.generation = {"reasoning_effort": "xhigh"}
-    assert engine._params(prov, "private/deepseek-v4-1-flash")["reasoning_effort"] == "high"
+    engine._caps["Fake"] = capabilities.parse([{**PRIVATE_TWIN[0], "id": "TEE/gemma4-31b", "capabilities": {}}])
+    assert "reasoning_effort" not in engine._params(prov, "private/gemma4-31b")             # a model that doesn't reason
+    engine.cfg.settings.generation = {}
+    assert "reasoning_effort" not in engine._params(prov, "private/glm-5-3")                  # "model default"
 
 
 async def test_a_model_that_refuses_an_effort_and_names_those_it_takes_is_sent_the_nearest(env):  # noqa: F811
