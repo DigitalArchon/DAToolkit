@@ -439,7 +439,9 @@ class LLMClient:
                         continue
                     if chunk.get("error"):
                         error = chunk["error"]
-                        message = error.get("message") if isinstance(error, dict) else None
+                        # its words, written as an object's message or as they are ({"error": "model overloaded"},
+                        # which was told as "An error occurred during streaming", until Dec 2026)
+                        message = error.get("message") if isinstance(error, dict) else error
                         raise APIError(message=message if isinstance(message, str) and message
                                        else "An error occurred during streaming",
                                        request=response.http_response.request, body=error)

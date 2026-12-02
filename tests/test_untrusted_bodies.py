@@ -175,6 +175,21 @@ async def test_an_answer_in_a_coding_not_asked_for_is_refused_unread():
         await read_through_hook(httpx.Response(200, content=b"x", headers={"content-encoding": "zstd"}))
 
 
+@pytest.mark.parametrize("error", [{"message": "model overloaded"}, "model overloaded"])
+async def test_a_streams_error_is_told_in_its_own_words_as_an_object_or_plain(error):
+    """A stream's error written as plain words ({"error": "model overloaded"}) was told as "An error occurred
+    during streaming" (until Dec 2026); written as an object, its message was already."""
+    from openai import APIError
+
+    client = LLMClient("https://x.test/v1", "k")
+    client._client._client._transport = httpx2.MockTransport(lambda request: httpx2.Response(
+        200, content=b"data: " + json.dumps({"error": error}).encode() + b"\n\n",
+        headers={"content-type": "text/event-stream"}))
+    with pytest.raises(APIError, match="^model overloaded$"):
+        async for _ in client.stream("m", [{"role": "user", "content": "hi"}]):
+            pass
+
+
 def sdk_headers(sdk_client) -> dict:
     return dict(sdk_client._client._client.headers)
 
