@@ -424,7 +424,10 @@ async def _search(args: dict, out: Outcome, budget: Budget, allowed: Allowlist, 
     rec.update(status="done", count=len(results), provider=res.get("provider", ""), note=res.get("note", ""))
     step(rec)
     raw = format_for_model(query, res.get("provider", ""), results, max_results=10, max_chars=20000, snippet_chars=2500)
-    warn = suspicious(raw)          # as they came: an imitation of the app's marker counts
+    # as they came: an imitation of the app's marker counts. Only what came from the web: the heading
+    # is the app's own and quotes the query, which was taken for instructions in the results when it
+    # named the tool interface or the system prompt (until Dec 2026)
+    warn = suspicious(raw.partition("\n\n")[2])
     # the results are the web's own text: the marker in them is made harmless before the app's notes are added
     text = defang(raw)
     if res.get("dates_dropped"):

@@ -4515,7 +4515,10 @@ class Engine:
         results = out["results"]
         rec.update(provider=out["provider"], cost=out["cost"], note=out["note"])
         text = websearch.format_for_model(query, rec["provider"], results)
-        warnings = suspicious(text)
+        # only what came from the web: the first paragraph is the app's own heading, which quotes the
+        # query, and a search for "openai streaming tool_calls delta format" or "how to write a good
+        # system prompt" was said to have brought back instructions, whatever it found (until Dec 2026)
+        warnings = suspicious(text.partition("\n\n")[2])
         # a sentence in tag characters never reaches the AI, nor a result that writes the app's own marker
         text = defang(visible(text))
         if warnings:
