@@ -1,0 +1,203 @@
+"""What the technician asks of a case's folder (start, open, edit or delete a case, move a client's cases,
+attach a photo, read a command's output back, save, list, compare or delete a baseline) is done off the
+event loop, given CASE_ACTION_SECONDS: a folder on a share that has gone answers nothing, and until Dec 2026
+each of these waited for it on the loop, freezing the window, every terminal and the phone with it. Here
+the folder "answers" only once the test lets it; the page is told within the limit, the loop never stops,
+and what the folder does once it answers is not used."""
+
+import asyncio
+import base64
+import threading
+import time
+from pathlib import Path
+
+import httpx
+import pytest
+
+from datoolkit import config as config_mod
+from datoolkit import engine as engine_mod
+from datoolkit.case import Case
+from datoolkit.server.app import create_app
+
+from test_engine import env  # noqa: F401
+from test_images import jpeg_with_everything
+
+LIMIT = 0.4           # CASE_ACTION_SECONDS in these tests
+ANSWERS_AFTER = 3.0   # when the folder answers, if nothing else lets it go first
+
+
+def _stuck_until(gate: threading.Event, real, when=lambda *a, **k: True):
+    """`real` as it is on a share that has gone: it waits for `gate` first (when `when` says so)."""
+    def stuck(*args, **kwargs):
+        if when(*args, **kwargs):
+            gate.wait(ANSWERS_AFTER + 5)
+        return real(*args, **kwargs)
+    return stuck
+
+
+async def _asked(engine, method, path, body, gate):
+    """The route called while the folder doesn't answer: (its response, how long it took, how often the
+    event loop ran meanwhile)."""
+    app = create_app("main", lambda emit: engine)
+    app.state.engine = engine
+    ticks = 0
+
+    async def tick():
+        nonlocal ticks
+        while True:
+            await asyncio.sleep(0.01)
+            ticks += 1
+    ticker = asyncio.create_task(tick())
+    answers = threading.Timer(ANSWERS_AFTER, gate.set)
+    answers.start()
+    started = time.monotonic()
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as c:
+            r = await c.request(method, path, json=body, headers={"x-token": "main"})
+    finally:
+        took = time.monotonic() - started
+        ticker.cancel()
+        answers.cancel()
+        gate.set()
+    return r, took, ticks
+
+
+@pytest.fixture
+def stuck(env, monkeypatch):  # noqa: F811
+    engine, fake, _ = env
+    monkeypatch.setattr(engine_mod, "CASE_ACTION_SECONDS", LIMIT, raising=False)
+    return engine, fake, monkeypatch, threading.Event()
+
+
+def _two_cases(engine):
+    engine.add_client("Acme")
+    engine.new_case("left", "open", client="Acme")
+    left = engine.case
+    engine.new_case("open now", "open")
+    assert left.state_writer.idle(5)
+    return left
+
+
+def _baseline_session(engine):
+    engine.open_session("local")
+    sid = engine.sessions.roster()[0]["id"]
+    for p in engine.queue_recipe("baseline-linux", sid):
+        engine.update_item(p.num, status="ran")
+    return sid
+
+
+def _new_case(engine, mp, gate):
+    mp.setattr(Case, "create", classmethod(_stuck_until(gate, Case.create.__func__)))
+    before = engine.case.id
+    return "POST", "/api/case", {"name": "x", "sensitivity": "open"}, lambda: engine.case.id == before
+
+
+def _open_case(engine, mp, gate):
+    left = _two_cases(engine)
+    mp.setattr(Case, "load", classmethod(_stuck_until(gate, Case.load.__func__)))
+
+    def nothing_used():                 # not opened, and let go of once the folder answers
+        if engine.case.name != "open now":
+            return False
+        other = Case(name="", sensitivity="open", id=left.id, dir=left.dir)
+        try:
+            other.lock()
+        except Case.InUse:
+            return False
+        other.unlock()
+        return True
+    return "POST", "/api/case/open", {"id": left.id}, nothing_used
+
+
+def _edit_case(engine, mp, gate):
+    left = _two_cases(engine)
+    mp.setattr(Case, "load", classmethod(_stuck_until(gate, Case.load.__func__)))
+    return "POST", "/api/case/edit", {"id": left.id, "name": "renamed"}, \
+        lambda: Case.load(left.id).name == "left"
+
+
+def _delete_cases(engine, mp, gate):
+    from datoolkit import case as case_mod
+
+    left = _two_cases(engine)
+    mp.setattr(case_mod, "_lock_dir", _stuck_until(gate, case_mod._lock_dir, lambda d: Path(d) == left.dir))
+    return "POST", "/api/cases/delete", {"ids": [left.id]}, lambda: left.dir.is_dir()
+
+
+def _rename_client(engine, mp, gate):
+    left = _two_cases(engine)
+    mp.setattr(Case, "list_all", staticmethod(_stuck_until(gate, Case.list_all)))
+    return "POST", "/api/clients/Acme", {"name": "Acme Pty Ltd"}, \
+        lambda: engine.cfg.clients == ["Acme"] and Case.load(left.id).client == "Acme"
+
+
+def _send_photo(engine, mp, gate):
+    engine.select_model("Fake", "anthropic/claude-opus-5.5")
+    mp.setattr(config_mod, "write_atomic", _stuck_until(gate, config_mod.write_atomic,
+                                                         lambda path, *a, **k: Path(path).name.startswith("img-")))
+    photo = "data:image/jpeg;base64," + base64.b64encode(jpeg_with_everything()).decode()
+    return "POST", "/api/send", {"message": "what is this", "images": [photo]}, \
+        lambda: not engine.chat and not engine.busy
+
+
+def _capture(engine, mp, gate):
+    engine.open_session("local")
+    sid = engine.sessions.roster()[0]["id"]
+    p = engine.queue.add("c1", [{"session_id": sid, "command": "uptime", "risk": "read_only"}])[0]
+    p.capture_start = 0
+    mp.setattr(Case, "transcript_file", _stuck_until(gate, Case.transcript_file))
+    return "GET", f"/api/queue/{p.num}/capture", None, lambda: True
+
+
+def _save_baseline(engine, mp, gate):
+    sid = _baseline_session(engine)
+    mp.setattr(engine_mod, "private_dir", _stuck_until(gate, engine_mod.private_dir))
+    return "POST", "/api/baselines/save", {"session_id": sid}, \
+        lambda: not (config_mod.data_dir() / "baselines").exists() or not any((config_mod.data_dir() / "baselines").rglob("*.json"))
+
+
+def _with_a_baseline(engine, mp, gate):
+    sid = _baseline_session(engine)
+    mp.setattr(engine, "capture", lambda num: {"text": "line", "source": "transcript"})
+    saved = engine.save_baseline(sid)
+    del engine.capture
+    real = Path.glob
+    mp.setattr(Path, "glob", _stuck_until(gate, real, lambda self, *a, **k: "baselines" in str(self)))
+    return sid, saved
+
+
+def _list_baselines(engine, mp, gate):
+    _with_a_baseline(engine, mp, gate)
+    return "GET", "/api/baselines", None, lambda: True
+
+
+def _diff_baseline(engine, mp, gate):
+    sid, _ = _with_a_baseline(engine, mp, gate)
+    return "POST", "/api/baselines/diff", {"session_id": sid}, lambda: True
+
+
+def _delete_baseline(engine, mp, gate):
+    _, saved = _with_a_baseline(engine, mp, gate)
+    real = Path.is_file
+    mp.setattr(Path, "is_file", _stuck_until(gate, real, lambda self, *a, **k: "baselines" in str(self)))
+    return "POST", "/api/baselines/delete", {"path": saved["path"]}, lambda: Path(saved["path"]).exists()
+
+
+@pytest.mark.parametrize("action", [_new_case, _open_case, _edit_case, _delete_cases, _rename_client, _send_photo,
+                                    _capture, _save_baseline, _list_baselines, _diff_baseline, _delete_baseline],
+                         ids=lambda f: f.__name__.strip("_"))
+async def test_a_case_folder_that_doesnt_answer_doesnt_stop_the_window(stuck, action):
+    engine, _, mp, gate = stuck
+    engine.new_case("open now", "open")
+    method, path, body, nothing_used = action(engine, mp, gate)
+    r, took, ticks = await _asked(engine, method, path, body, gate)
+    assert took < ANSWERS_AFTER - 1, f"the page waited {took:.1f} s for the folder"
+    assert ticks >= 10, "the event loop stood still while the folder didn't answer"
+    said = r.json().get("error", "") if r.status_code != 200 else str(r.json().get("errors", ""))
+    assert "didn't answer within" in said, (r.status_code, r.text)
+    await asyncio.sleep(0.3)            # the folder has answered: what it did then is not used
+    for _ in range(100):
+        if nothing_used():
+            break
+        await asyncio.sleep(0.05)
+    assert nothing_used()

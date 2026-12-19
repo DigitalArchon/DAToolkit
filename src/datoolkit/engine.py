@@ -84,6 +84,13 @@ PERSIST_WAIT_SECONDS = 1.0
 # How long the case's files are given to be read (its timeline, a transcript, a full export, the
 # search of past cases), off the event loop, before the page is told they didn't answer
 CASE_READ_SECONDS = 30
+# How long a case's folder is given for what the technician asked of it (a case started, opened,
+# edited or deleted, a client renamed across its cases, a photo attached, a command's output read
+# back, a baseline saved, listed, compared or deleted), off the event loop, before the page is told
+# it didn't answer: a folder that answers takes a fraction of a second, one on a share that has
+# gone never does. Until Dec 2026 these were done on the loop, and such a folder froze the window,
+# the terminals and the phone for as long as the share was gone.
+CASE_ACTION_SECONDS = 10
 # How long the secrets looked up as the app starts wait for a keyring that didn't answer at first
 # (one being unlocked, a KWallet still starting) before they are left to be asked for when needed
 WARM_WAIT_SECONDS = 120
@@ -2274,21 +2281,68 @@ class Engine:
             raise UserError(f"{client} is not in the client list: add it under Settings → Clients.")
         return client
 
+    NOT_NOW = "Wait for the AI to finish (or stop it) before {doing}."
+
+    async def _case_action(self, fn, *args, failed: str):
+        """fn(*args, given_up), what the technician asked of a case's folder (CASE_ACTION_SECONDS),
+        off the event loop. `given_up` is set once it is let go of: fn looks at it before it writes,
+        so a folder that answers after the technician was told nothing was done has nothing written
+        into it then. `failed` says what wasn't done ("the case wasn't started")."""
+        given_up = threading.Event()
+        try:
+            return await on_own_thread(fn, *args, given_up, seconds=CASE_ACTION_SECONDS, name="datoolkit-case-action")
+        except TimedOut:
+            given_up.set()
+            raise UserError(f"The case's folder didn't answer within {CASE_ACTION_SECONDS} seconds, so {failed}. Is "
+                            "DA Toolkit's data folder on a network share that has gone?") from None
+
     def new_case(self, name: str, sensitivity: str, notes: str = "", client: str = "", history: bool = False) -> None:
+        """Start a case, its folder written here (start_case: off the event loop)."""
         if self.busy:
-            raise UserError("Wait for the AI to finish (or stop it) before starting a new case.")
+            raise UserError(self.NOT_NOW.format(doing="starting a new case"))
         client = self._known_client(client)
-        self.compact_cancel()        # a summary of the old case's conversation is no use now
-        case = Case.create(name.strip() or "Untitled case", sensitivity, notes.strip(), client=client,
-                           history=bool(history))
+        self._start_case(self._create_case(name, sensitivity, notes, client, history, threading.Event()))
+
+    async def start_case(self, name: str, sensitivity: str, notes: str = "", client: str = "",
+                         history: bool = False) -> None:
+        """new_case(), its folder made off the event loop (_case_action)."""
+        if self.busy:
+            raise UserError(self.NOT_NOW.format(doing="starting a new case"))
+        client = self._known_client(client)
+        case = await self._case_action(self._create_case, name, sensitivity, notes, client, history,
+                                       failed="the case wasn't started")
+        if self.busy:                    # a turn began meanwhile, in the case open until now
+            case.unlock()
+            raise UserError(self.NOT_NOW.format(doing="starting a new case"))
+        self._start_case(case)
+
+    @staticmethod
+    def _create_case(name: str, sensitivity: str, notes: str, client: str, history: bool,
+                     given_up: threading.Event) -> Case:
+        """A new case's folder, held by this DA Toolkit (no engine state: run on a thread of its own
+        by start_case)."""
+        try:
+            case = Case.create(name.strip() or "Untitled case", sensitivity, notes.strip(), client=client,
+                               history=bool(history))
+        except ValueError as e:
+            raise UserError(str(e)) from e
+        except OSError as e:
+            raise UserError(f"Could not start the case: {e}") from e
         case.lock()                  # this DA Toolkit's until it is closed or another is opened (Case.lock)
+        if given_up.is_set():        # nobody is waiting for it: let go again
+            case.unlock()
+        return case
+
+    def _start_case(self, case: Case) -> None:
+        """A case just made, held by this DA Toolkit, becomes the open case."""
+        self.compact_cancel()        # a summary of the old case's conversation is no use now
         self._switch_case(case)
         self.queue = Queue()
         self.conv, self.chat = [], []
         self.last_usage = None
         self.hypotheses, self._runbooks, self._similar, self._similar_for = [], "", [], ""
         self.compactions, self._compact_pending, self._overflowed = [], None, False
-        self._attach_case()
+        self._attach_case(img_desc={})   # a new case has described no image
         self._persist()
 
     def list_cases(self) -> list[dict]:
@@ -2300,23 +2354,62 @@ class Engine:
 
     def delete_cases(self, ids: list[str]) -> dict:
         """Permanently delete cases from disk. The open case can't be deleted: its sessions
-        are still writing transcripts into it."""
-        deleted, errors = [], []
+        are still writing transcripts into it. Their folders removed here (remove_cases: off the
+        event loop)."""
+        wanted, errors = self._deletable(ids)
+        done: dict[str, str] = {}
+        self._delete_on_disk(wanted, done, threading.Event())
+        return self._deleted(wanted, done, errors)
+
+    async def remove_cases(self, ids: list[str]) -> dict:
+        """delete_cases(), the folders removed off the event loop, given CASE_ACTION_SECONDS: those
+        not reached by then are said not to be deleted, and aren't once their folder answers."""
+        wanted, errors = self._deletable(ids)
+        done: dict[str, str] = {}
+        given_up = threading.Event()
+        try:
+            await on_own_thread(self._delete_on_disk, wanted, done, given_up, seconds=CASE_ACTION_SECONDS,
+                                name="datoolkit-case-delete")
+        except TimedOut:
+            given_up.set()
+        return self._deleted(wanted, done, errors)
+
+    def _deletable(self, ids: list[str]) -> tuple[list[str], list[str]]:
+        """The ids to delete, and why each of the others can't be."""
+        wanted, errors = [], []
         for cid in dict.fromkeys(str(i) for i in ids):
             if self.case and cid == self.case.id:
                 errors.append(f"{cid}: it is the open case; start or open another case first")
-                continue
-            if cid in self._lingering:
+            elif cid in self._lingering:
                 errors.append(f"{cid}: " + self.LINGERING.format(name=self._lingering[cid].name))
-                continue
+            else:
+                wanted.append(cid)
+        return wanted, errors
+
+    @staticmethod
+    def _delete_on_disk(ids: list[str], done: dict[str, str], given_up: threading.Event) -> None:
+        """Each case's folder removed, in turn, until `given_up`; `done`: case id -> "" once deleted, or
+        why it wasn't (no engine state: run on a thread of its own by remove_cases)."""
+        for cid in ids:
+            if given_up.is_set():
+                return
             try:
-                Case.delete(cid)
-                deleted.append(cid)
+                if Case.delete(cid, go_on=lambda: not given_up.is_set()):
+                    done[cid] = ""
             except Case.InUse:
-                errors.append(f"{cid}: it is open in another DA Toolkit, which is still writing into it; close it "
-                              "there first")
+                done[cid] = ("it is open in another DA Toolkit, which is still writing into it; close it there "
+                             "first")
             except (OSError, ValueError) as e:
-                errors.append(f"{cid}: {e}")
+                done[cid] = str(e)
+
+    def _deleted(self, wanted: list[str], done: dict[str, str], errors: list[str]) -> dict:
+        deleted = [cid for cid in wanted if done.get(cid) == ""]
+        for cid in wanted:
+            if cid not in done:
+                errors.append(f"{cid}: its folder didn't answer within {CASE_ACTION_SECONDS} seconds, so it wasn't "
+                              "deleted")
+            elif done[cid]:
+                errors.append(f"{cid}: {done[cid]}")
         if deleted and any(h["id"] in deleted for h in self._similar):
             self._similar = [h for h in self._similar if h["id"] not in deleted]
             self._runbooks = search.runbook_context(self._similar)   # no runbook from a deleted case stays in context
@@ -2327,31 +2420,47 @@ class Engine:
                   client: str | None = None, history: bool | None = None) -> dict:
         """Rename a case, the open one or one on disk, change its notes, raise its sensitivity,
         and change its client and whether its history is used (see Case.edit), each if given.
-        The AI sees the new name and notes from its next request."""
+        The AI sees the new name and notes from its next request. One on disk is written here
+        (change_case: off the event loop)."""
+        name, client = self._edit_args(case_id, name, client)
+        if self.case and case_id == self.case.id:
+            return self._edit_open_case(name, notes, sensitivity, client, history)
+        return self._edited(self._edit_on_disk(case_id, name, notes, sensitivity, client, history, threading.Event()))
+
+    async def change_case(self, case_id: str, name: str, notes: str | None = None, sensitivity: str | None = None,
+                          client: str | None = None, history: bool | None = None) -> dict:
+        """edit_case(), a case on disk read and written off the event loop (_case_action); the open
+        case's case.json goes to its writer, which the loop waits for briefly (_meta_to_disk)."""
+        name, client = self._edit_args(case_id, name, client)
+        if self.case and case_id == self.case.id:
+            return self._edit_open_case(name, notes, sensitivity, client, history)
+        case = await self._case_action(self._edit_on_disk, case_id, name, notes, sensitivity, client, history,
+                                       failed="the case wasn't changed")
+        return self._edited(case)
+
+    def _edit_args(self, case_id: str, name: str, client: str | None) -> tuple[str, str | None]:
         name = name.strip()
         if not name:
             raise UserError("A case needs a name.")
         if client is not None:
             client = self._known_client(client)
-        if self.case and case_id == self.case.id:
-            case = self.case
-        elif case_id in self._lingering:
+        if case_id in self._lingering and not (self.case and case_id == self.case.id):
             raise UserError(self.LINGERING.format(name=self._lingering[case_id].name))
-        else:
-            try:
-                case = Case.load(case_id)
-            except (OSError, ValueError) as e:
-                raise UserError(f"Could not edit case {case_id}: {e}") from e
-        old_sens = case.sensitivity
-        raising = bool(sensitivity) and sensitivity != old_sens
-        if raising and case is self.case:
-            if self.busy:
-                raise UserError("Wait for the AI to finish (or stop it) before changing the case's sensitivity.")
-            self.compact_cancel()        # a summary being written goes to a model the new level may not allow
-        old_client, old_history = case.client, case.history
+        return name, client
+
+    @staticmethod
+    def _edit_on_disk(case_id: str, name: str, notes: str | None, sensitivity: str | None, client: str | None,
+                      history: bool | None, given_up: threading.Event) -> Case:
+        """A case that isn't open, edited in its folder, held for as long as that takes (no engine
+        state: run on a thread of its own by change_case)."""
         try:
-            with case.held():        # the open case is held already; one on disk for as long as this takes
-                case.edit(name, case.notes if notes is None else notes.strip(), sensitivity or None, client, history)
+            case = Case.load(case_id)
+        except (OSError, ValueError) as e:
+            raise UserError(f"Could not edit case {case_id}: {e}") from e
+        try:
+            with case.held():
+                if not given_up.is_set():        # nobody waits for it any more: nothing written
+                    case.edit(name, case.notes if notes is None else notes.strip(), sensitivity or None, client, history)
         except Case.InUse:
             raise UserError("This case is open in another DA Toolkit, which would write its own name, notes and "
                             "sensitivity back over the change. Edit it there, or close it there first.") from None
@@ -2359,16 +2468,39 @@ class Engine:
             raise UserError(str(e)) from e
         except OSError as e:
             raise UserError(f"Could not save case {case_id}: {e}") from e
-        if case is self.case and self._similar and (case.client != old_client or (old_history and not case.history)):
+        return case
+
+    def _edit_open_case(self, name: str, notes: str | None, sensitivity: str | None, client: str | None,
+                        history: bool | None) -> dict:
+        case = self.case
+        old_sens = case.sensitivity
+        raising = bool(sensitivity) and sensitivity != old_sens
+        if raising:
+            if self.busy:
+                raise UserError("Wait for the AI to finish (or stop it) before changing the case's sensitivity.")
+            self.compact_cancel()        # a summary being written goes to a model the new level may not allow
+        old_client, old_history = case.client, case.history
+        try:
+            changed = case.edit(name, case.notes if notes is None else notes.strip(), sensitivity or None, client,
+                                history, write=False)
+        except ValueError as e:
+            raise UserError(str(e)) from e
+        if changed:
+            self._meta_to_disk(case)
+        if self._similar and (case.client != old_client or (old_history and not case.history)):
             # runbooks of another client, or no longer wanted: out of the AI's context from the next request
             self._similar, self._runbooks = [], ""
             self.emit("similar", cases=[])
-        if raising and case is self.case:
+        if raising:
             self.chat.append({"kind": "note", "text": f"Sensitivity raised from {old_sens.upper()} to {case.sensitivity.upper()} "
                               f"{datetime.now():%Y-%m-%d %H:%M}. What was sent before stays with the models it was sent to."})
             if self._drop_disallowed_model():
                 self.emit("toast", level="warn", text=f"{case.sensitivity.upper()} cases can't use the selected model: choose another.")
             self._persist()
+        return self._edited(case)
+
+    def _edited(self, case: Case) -> dict:
+        """What follows an edit of `case`, open or on disk, in what the AI is given."""
         hit = next((h for h in self._similar if h["id"] == case.id), None)
         if hit is not None:
             # a case whose runbook is in the AI's context: still the open case's client's, and no
@@ -2385,6 +2517,25 @@ class Engine:
         return {"id": case.id, "name": case.name, "notes": case.notes, "sensitivity": case.sensitivity,
                 "client": case.client, "history": case.history}
 
+    def _meta_to_disk(self, case: Case) -> None:
+        """The case's case.json written by its writer, after the states handed to it before
+        (Case.state_writer), and waited for PERSIST_WAIT_SECONDS at most: on a folder that doesn't
+        answer it is written when it does, as its state is. Until Dec 2026 it was written on the
+        event loop."""
+        said: dict = {}
+        done = threading.Event()
+
+        def write() -> None:             # on the writer's thread
+            try:
+                case.write_meta()
+            except OSError as e:
+                said["error"] = e
+            finally:
+                done.set()
+        case.state_writer.after(write)
+        if done.wait(PERSIST_WAIT_SECONDS) and "error" in said:
+            raise UserError(f"Could not save case {case.id}: {said['error']}")
+
     # ---------------------------------------------------------------- clients
 
     def add_client(self, name: str) -> None:
@@ -2399,23 +2550,36 @@ class Engine:
         self.log("client_added", client=name)
         self._changed()
 
-    def _cases_of(self, client: str) -> list[Case]:
-        """Every case on disk that belongs to `client`, the open one as itself."""
-        out = []
+    @staticmethod
+    def _move_cases(client: str, to: str, open_id: str, lingering: dict[str, str], given_up: threading.Event) -> int:
+        """Every case on disk that belongs to `client`, but the open one (`open_id`), moved to the
+        client `to` ("" for none): all of them, or none and UserError; how many (no engine state: run
+        on a thread of its own by move_client). `lingering`: the cases (id -> name) left with their
+        last state still being written (Engine._lingering)."""
+        cases = []
         for c in Case.list_all():
-            if c.get("client", "") != client:
+            if c.get("client", "") != client or c["id"] == open_id:
                 continue
-            if c["id"] in self._lingering:      # its old client would be written back with its last state
-                raise UserError(self.LINGERING.format(name=c["name"]) + " Nothing was changed.")
+            if c["id"] in lingering:        # its old client would be written back with its last state
+                raise UserError(Engine.LINGERING.format(name=c["name"]) + " Nothing was changed.")
             try:
-                out.append(self.case if self.case and c["id"] == self.case.id else Case.load(c["id"]))
+                cases.append(Case.load(c["id"]))
             except FromNewer:
                 # its case.json, rewritten with the new client, would lose what only the newer one keeps
                 raise UserError(f"The case {c['name']} was saved by a newer DA Toolkit: change its client there. "
                                 "Nothing was changed.") from None
             except (OSError, ValueError):
                 continue
-        return out
+        taken = Engine._hold(cases)
+        try:
+            if given_up.is_set():
+                return 0                     # nobody waits for it any more: nothing written
+            for case in cases:
+                case.set_client(to)
+        finally:
+            for case in taken:
+                case.unlock()
+        return len(cases)
 
     @staticmethod
     def _hold(cases: list[Case]) -> list[Case]:
@@ -2435,8 +2599,7 @@ class Engine:
                             "back. Close it there first; nothing was changed.") from None
         return taken
 
-    def rename_client(self, old: str, new: str) -> int:
-        """Rename a client; its cases follow it (their case.json is updated). Returns how many."""
+    def _new_client_name(self, old: str, new: str) -> str:
         new = " ".join(str(new or "").split())[:80]
         if old not in self.cfg.clients:
             raise UserError(f"Unknown client {old}")
@@ -2444,67 +2607,122 @@ class Engine:
             raise UserError("Give the client a name.")
         if new != old and new in self.cfg.clients:
             raise UserError(f"{new} is already in the client list.")
+        return new
+
+    def _move_args(self) -> tuple[str, dict[str, str]]:
+        """What _move_cases is told of this DA Toolkit's own cases: the open one's id, and those
+        still being written."""
+        return (self.case.id if self.case else ""), {cid: c.name for cid, c in self._lingering.items()}
+
+    def rename_client(self, old: str, new: str) -> int:
+        """Rename a client; its cases follow it (their case.json is updated). Returns how many. The
+        cases' folders written here (move_client: off the event loop)."""
+        new = self._new_client_name(old, new)
         self._settings_ours()
-        cases = self._cases_of(old)
-        taken = self._hold(cases)
-        try:
-            self.cfg.clients[self.cfg.clients.index(old)] = new
-            for case in cases:
-                case.set_client(new)
-        finally:
-            for case in taken:
-                case.unlock()
-        self._save()
-        self.log("client_renamed", old=old, client=new, cases=len(cases))
-        self._changed()
-        return len(cases)
+        moved = self._move_cases(old, new, *self._move_args(), threading.Event())
+        return self._client_moved(old, new, moved)
 
     def delete_client(self, name: str) -> int:
         """Remove a client from the list; its cases stay but belong to no client (so none of them
-        feeds a runbook to any case again). Returns how many cases that was."""
+        feeds a runbook to any case again). Returns how many cases that was. The cases' folders
+        written here (move_client: off the event loop)."""
         if name not in self.cfg.clients:
             raise UserError(f"Unknown client {name}")
         self._settings_ours()
-        cases = self._cases_of(name)
-        taken = self._hold(cases)
-        try:
-            self.cfg.clients.remove(name)
-            for case in cases:
-                case.set_client("")
-        finally:
-            for case in taken:
-                case.unlock()
-        if self.case and self.case in cases and self._similar:
-            self._similar, self._runbooks = [], ""
-            self.emit("similar", cases=[])
+        moved = self._move_cases(name, "", *self._move_args(), threading.Event())
+        return self._client_moved(name, None, moved)
+
+    async def move_client(self, old: str, new: str | None) -> int:
+        """rename_client(old, new), or delete_client(old) with `new` None, the cases' folders read
+        and written off the event loop (_case_action)."""
+        if new is None:
+            if old not in self.cfg.clients:
+                raise UserError(f"Unknown client {old}")
+        else:
+            new = self._new_client_name(old, new)
+        self._settings_ours()
+        moved = await self._case_action(self._move_cases, old, new or "", *self._move_args(),
+                                        failed="no case was moved and the client list wasn't changed")
+        return self._client_moved(old, new, moved)
+
+    def _client_moved(self, old: str, new: str | None, moved: int) -> int:
+        """The client list after `old` was renamed to `new` (or removed, `new` None) and `moved` cases
+        on disk followed it; the open case follows it here. How many cases did."""
+        if old not in self.cfg.clients:
+            raise UserError(f"The client {old} was changed meanwhile, in another window.")
+        if new is None:
+            self.cfg.clients.remove(old)
+        else:
+            self.cfg.clients[self.cfg.clients.index(old)] = new
+        if self.case and self.case.client == old:
+            moved += 1
+            if self.case.set_client(new or "", write=False):
+                self._meta_to_disk(self.case)
+            if new is None and self._similar:
+                self._similar, self._runbooks = [], ""
+                self.emit("similar", cases=[])
         self._save()
-        self.log("client_deleted", client=name, cases=len(cases))
+        if new is None:
+            self.log("client_deleted", client=old, cases=moved)
+        else:
+            self.log("client_renamed", old=old, client=new, cases=moved)
         self._changed()
-        return len(cases)
+        return moved
 
     def open_case(self, case_id: str) -> None:
-        """Resume a case from disk: conversation, chat history and queue. Sessions carry over."""
+        """Resume a case from disk: conversation, chat history and queue. Sessions carry over. Its
+        files read here (resume_case: off the event loop)."""
+        self._can_open(case_id)
+        same = self.case if self.case and self.case.id == case_id else None
+        self._opened(self._read_case(case_id, same is not None, threading.Event()), same)
+
+    async def resume_case(self, case_id: str) -> None:
+        """open_case(), the case's files read off the event loop (_case_action)."""
+        self._can_open(case_id)
+        same = self.case if self.case and self.case.id == case_id else None
+        read = await self._case_action(self._read_case, case_id, same is not None, failed="the case wasn't opened")
+        try:
+            self._can_open(case_id)      # a turn begun, or the case left, while it was read
+            if same is not None and self.case is not same:
+                raise UserError("The open case changed while this one was being read. Open it again.")
+        except UserError:
+            if same is None:
+                read["case"].unlock()
+            raise
+        self._opened(read, same)
+
+    def _can_open(self, case_id: str) -> None:
         if self.busy:
-            raise UserError("Wait for the AI to finish (or stop it) before opening a case.")
+            raise UserError(self.NOT_NOW.format(doing="opening a case"))
         if case_id in self._lingering:
             # its folder hasn't taken its last state: what is on the disk is older than what was left,
             # and opened from there, its next save would put the older over the newer
             raise UserError(self.LINGERING.format(name=self._lingering[case_id].name))
+
+    @staticmethod
+    def _read_case(case_id: str, reopening: bool, given_up: threading.Event) -> dict:
+        """Everything a case is opened from, read from its folder, the case held by this DA Toolkit
+        (no engine state: run on a thread of its own by resume_case). `reopening`: it is the case
+        open now, which holds its lock already (taken from it once this is read: _opened)."""
         unreadable = (OSError, ValueError, TypeError, KeyError, AttributeError)
         try:
             case = Case.load(case_id)
         except unreadable as e:
             raise UserError(f"Could not open case {case_id}: {e}") from e
-        # One DA Toolkit at a time has a case open (Case.lock): each saves the whole conversation
-        # from its own memory, so a second one's first save would wipe what the first has written
-        # since. The case open here already is this one's to open again.
-        try:
-            if self.case and self.case.id == case.id:
-                case.take_lock_from(self.case)
-            case.lock()
-        except Case.InUse:
-            raise UserError("This case is open in another DA Toolkit; it would overwrite that one's "
-                            "conversation.") from None
+        if reopening:
+            # read from its folder: what it still has waiting to be written goes there first, or the
+            # state read would be older than the one left, and saved over it
+            if not case.state_writer.idle(CASE_ACTION_SECONDS / 2):
+                raise UserError(Engine.LINGERING.format(name=case.name))
+        else:
+            # One DA Toolkit at a time has a case open (Case.lock): each saves the whole conversation
+            # from its own memory, so a second one's first save would wipe what the first has written
+            # since. The case open here already is this one's to open again.
+            try:
+                case.lock()
+            except Case.InUse:
+                raise UserError("This case is open in another DA Toolkit; it would overwrite that one's "
+                                "conversation.") from None
 
         def restore(state: dict) -> tuple:
             conv, chat = list(state.get("conv", [])), list(state.get("chat", []))
@@ -2517,7 +2735,7 @@ class Engine:
         # that can't be read, or isn't there beside its backup, is read from the backup instead,
         # the state as saved one change earlier (Case.save_state), and the case says so; until
         # Nov 2026 a state.json cut short made its case unopenable.
-        lost = ""
+        lost = kept = ""
         try:
             try:
                 state = case.load_state()
@@ -2536,16 +2754,29 @@ class Engine:
             saved = state.get("similar")
             similar = (search.reload_hits(saved or [], case.client, case.sensitivity)
                        if case.client and case.history else [])
+            img_desc = Engine._read_img_desc(case.dir)
+            if lost and not given_up.is_set():
+                kept = case.set_state_aside()
         except FromNewer:
-            if self.case and self.case.id == case.id:
-                self.case.take_lock_from(case)       # still the open case, as it was
-            case.unlock()
+            if not reopening:
+                case.unlock()
             raise UserError(f"Could not open case {case_id}: {FROM_NEWER}") from None
         except unreadable as e:
-            if self.case and self.case.id == case.id:
-                self.case.take_lock_from(case)       # still the open case, as it was
-            case.unlock()
+            if not reopening:
+                case.unlock()
             raise UserError(f"Could not open case {case_id}: {e}") from e
+        if given_up.is_set() and not reopening:
+            case.unlock()                # nobody is waiting for it: let go again
+        return {"case": case, "state": state, "conv": conv, "chat": chat, "queue": queue, "hypotheses": hypotheses,
+                "compactions": compactions, "similar": similar, "saved_similar": saved, "lost": lost, "kept": kept,
+                "img_desc": img_desc}
+
+    def _opened(self, read: dict, same: Case | None) -> None:
+        """The case _read_case read becomes the open case. `same`: the open case, when it is the one
+        opened again, whose lock it takes."""
+        case, state, chat, similar, saved = read["case"], read["state"], read["chat"], read["similar"], read["saved_similar"]
+        if same is not None:
+            case.take_lock_from(same)
         if not any(self._tee_checking.values()):
             # A TEE reply whose check never ended (the app was closed first) is saved as
             # "checking", and nothing will ever finish it: it wasn't checked, and says so. Not
@@ -2555,25 +2786,25 @@ class Engine:
                     entry["tee_signature"] = "unchecked"
         self.compact_cancel()        # a summary of the old case's conversation is no use now
         self._switch_case(case)
-        self.conv, self.chat, self.queue = conv, chat, queue
+        self.conv, self.chat, self.queue = read["conv"], chat, read["queue"]
         # the last request's size, so the context figure shows on resume, before the next request
         self.last_usage = state.get("last_usage") if isinstance(state.get("last_usage"), dict) else None
-        self.hypotheses = hypotheses
-        self.compactions, self._compact_pending, self._overflowed = compactions, None, False
+        self.hypotheses = read["hypotheses"]
+        self.compactions, self._compact_pending, self._overflowed = read["compactions"], None, False
         self._similar, self._runbooks, self._similar_for = similar, search.runbook_context(similar), ""
         if saved is None and case.client and case.history and self.conv:
             # saved before cases kept them: looked up again, with its first message, on the next turn
             self._similar_for = next((e.get("text", "") for e in self.chat if e.get("kind") == "user" and e.get("text")), "")
         self.log("case_resumed", messages=len(self.chat), queue=len(self.queue.items))
+        lost, kept = read["lost"], read["kept"]
         if lost:
-            kept = case.set_state_aside()
             self.log("state_restored_from_backup", error=lost, kept=kept)
             said = (f"This case's saved state couldn't be read ({lost}), so it was opened from the copy kept of the "
                     "save before it: the last change made before DA Toolkit closed may be missing."
                     + (f" The unreadable file is kept in the case folder as {kept}." if kept else ""))
             self.chat.append({"kind": "note", "text": said})
             self.emit("toast", level="warn", text=said)
-        self._attach_case()
+        self._attach_case(img_desc=read["img_desc"])
         if self.chat:
             self.chat.append({"kind": "note", "text": f"Case resumed {datetime.now():%Y-%m-%d %H:%M}. "
                               "Output of earlier commands is captured from the transcript files."})
@@ -2653,19 +2884,27 @@ class Engine:
     def load_draft(self, case_id: str) -> dict:
         return self._case_by_id(case_id).load_draft()
 
-    def _attach_case(self) -> None:
+    def _attach_case(self, img_desc: dict | None = None) -> None:
+        """The open case's own files and settings take effect. `img_desc`: its image descriptions,
+        read already off the event loop (_read_img_desc); read here when not."""
         self.sessions.set_transcript_paths(self.case.transcript_path)
         self._req_system_sha, self._req_conv_len, self._img_names = "", 0, {}
         self._last_turn_error = None
-        try:
-            self._img_desc = json.loads((self.case.dir / "image-descriptions.json").read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            self._img_desc = {}
+        self._img_desc = self._read_img_desc(self.case.dir) if img_desc is None else img_desc
         self._drop_disallowed_model()
         self._refresh_helper_attestation()       # a helper this case doesn't allow isn't in use, nor shown
         for s in self.sessions.roster():
             self.log("session_carried_over", **s)
         self._changed()
+
+    @staticmethod
+    def _read_img_desc(folder: Path) -> dict:
+        """The descriptions of a case's images kept in its folder ({} when there are none)."""
+        try:
+            found = json.loads((folder / "image-descriptions.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        return found if isinstance(found, dict) else {}
 
     def _drop_disallowed_model(self) -> bool:
         """Unselect the chat model if it can't be used: the case's sensitivity doesn't allow it,
@@ -3536,7 +3775,23 @@ class Engine:
 
     def capture(self, num: int) -> dict:
         """Output of a ran command taken from the session transcript on disk: the fallback when
-        the terminal buffer no longer has it (page reloaded, session closed, case resumed)."""
+        the terminal buffer no longer has it (page reloaded, session closed, case resumed). Read
+        here (read_capture: off the event loop)."""
+        where = self._capture_where(num)
+        return where if "error" in where else self._read_capture(**where, most=self.CAPTURE_MAX_BYTES)
+
+    async def read_capture(self, num: int) -> dict:
+        """capture(), the transcript read off the event loop (_case_action)."""
+        where = self._capture_where(num)
+        if "error" in where:
+            return where
+        return await self._case_action(lambda given_up: self._read_capture(**where, most=self.CAPTURE_MAX_BYTES),
+                                       failed="the command's output wasn't read back")
+
+    def _capture_where(self, num: int) -> dict:
+        """Where in its session's transcript a ran command's output is: {"case", "sid", "start",
+        "end"}, `end` None for up to the end; or {"text", "error"} when nothing was recorded for it.
+        The transcript itself isn't looked at here (it may be in a folder that doesn't answer)."""
         p = self.queue.get(num)
         if p.capture_start is None or not self.case:
             return {"text": "", "error": "No transcript position was recorded for this command."}
@@ -3545,28 +3800,34 @@ class Engine:
             if (other.session_id == p.session_id and other.capture_start is not None
                     and other.capture_start > p.capture_start and (end is None or other.capture_start < end)):
                 end = other.capture_start
-        # At most CAPTURE_MAX_BYTES are read, the start and the end of the output (what is sent on
+        return {"case": self.case, "sid": p.session_id, "start": p.capture_start, "end": end}
+
+    @staticmethod
+    def _read_capture(case: Case, sid: str, start: int, end: int | None, most: int) -> dict:
+        """A command's output as capture() gives it, read from session `sid`'s transcript in `case`
+        (no engine state: read on a thread of its own by read_capture)."""
+        # At most `most` bytes are read, the start and the end of the output (what is sent on
         # keeps the head and the tail too: preview), with a line between saying how much wasn't
         # read. Until Nov 2026 the whole of it was read on the event loop, however long: a
         # command left tailing a log for a day froze every terminal while it was.
         try:
-            with self.case.transcript_file(p.session_id).open("rb") as f:
+            with case.transcript_file(sid).open("rb") as f:
                 if end is None:
                     end = f.seek(0, os.SEEK_END)
-                size = max(0, end - p.capture_start)
-                f.seek(p.capture_start)
-                if size <= self.CAPTURE_MAX_BYTES:
+                size = max(0, end - start)
+                f.seek(start)
+                if size <= most:
                     parts = [f.read(size)]
                 else:
-                    head = f.read(self.CAPTURE_MAX_BYTES // 2)
-                    f.seek(end - self.CAPTURE_MAX_BYTES // 2)
-                    parts = [head, f.read(self.CAPTURE_MAX_BYTES // 2)]
+                    head = f.read(most // 2)
+                    f.seek(end - most // 2)
+                    parts = [head, f.read(most // 2)]
         except OSError as e:
             return {"text": "", "error": f"Transcript not readable: {e}"}
         texts = [part.decode("utf-8", errors="replace").strip("\n") for part in parts]
         if len(texts) == 1:
             return {"text": texts[0], "source": "transcript"}
-        skipped = size - self.CAPTURE_MAX_BYTES
+        skipped = size - most
         return {"text": f"{texts[0]}\n[... {skipped:,} bytes of output not read from the transcript ...]\n{texts[1]}",
                 "source": "transcript", "truncated": True, "skipped_bytes": skipped}
 
@@ -3745,56 +4006,109 @@ class Engine:
             raise UserError(f"Session {sid} is not open.")
         return _slug(sess.host_name or (sess.target if sess.kind != "local" else platform.node() or "local"))
 
-    def _baseline_items(self, sid: str) -> dict[str, tuple[str, str]]:
-        """recipe key -> (command, captured text) for baseline-recipe items ran in a session."""
-        out = {}
+    def _baseline_wanted(self, sid: str) -> list[tuple[int, str, str]]:
+        """(item number, recipe key, command) of each baseline-recipe item ran in a session."""
+        out = []
         for p in self.queue.items:
             if p.session_id != sid or p.status not in ("ran", "inserted", "sent") or not p.recipe_key:
                 continue
             r = recipes.get(p.recipe)
             if not r or not r.baseline or p.recipe_key == "install":
                 continue
-            cap = self.capture(p.num)
-            if cap.get("error"):
-                continue
-            text = cap["text"]
-            lines = text.split("\n")
-            if lines and p.command.split("\n")[0][:40] in lines[0]:
-                lines = lines[1:]                  # drop the echoed command
-            while lines and re.search(r"[$#>]\s*$", lines[-1]):
-                lines = lines[:-1]                 # drop the trailing prompt
-            out[p.recipe_key] = (p.command, "\n".join(lines).strip("\n"))
+            out.append((p.num, p.recipe_key, p.command))
         return out
 
+    @staticmethod
+    def _baseline_lines(command: str, text: str) -> str:
+        """A baseline item's captured output, without the echoed command and the prompt after it."""
+        lines = text.split("\n")
+        if lines and command.split("\n")[0][:40] in lines[0]:
+            lines = lines[1:]                  # drop the echoed command
+        while lines and re.search(r"[$#>]\s*$", lines[-1]):
+            lines = lines[:-1]                 # drop the trailing prompt
+        return "\n".join(lines).strip("\n")
+
+    def _baseline_items(self, sid: str) -> dict[str, tuple[str, str]]:
+        """recipe key -> (command, captured text) for baseline-recipe items ran in a session."""
+        out = {}
+        for num, key, command in self._baseline_wanted(sid):
+            cap = self.capture(num)
+            if not cap.get("error"):
+                out[key] = (command, self._baseline_lines(command, cap["text"]))
+        return out
+
+    def _baseline_reader(self, sid: str) -> Callable[[], dict[str, tuple[str, str]]]:
+        """_baseline_items(sid) as a function that needs no engine state: where each item's output is
+        is worked out here, and the transcripts are read when it is called (off the event loop)."""
+        wheres = [(key, command, self._capture_where(num)) for num, key, command in self._baseline_wanted(sid)]
+        most = self.CAPTURE_MAX_BYTES
+
+        def read() -> dict[str, tuple[str, str]]:
+            out = {}
+            for key, command, where in wheres:
+                cap = where if "error" in where else Engine._read_capture(**where, most=most)
+                if not cap.get("error"):
+                    out[key] = (command, Engine._baseline_lines(command, cap["text"]))
+            return out
+        return read
+
+    NO_BASELINE_ITEMS = ("No ran baseline-recipe items for that session. Queue the Baseline snapshot recipe and run it "
+                         "first.")
+
     def save_baseline(self, sid: str) -> dict:
-        self._need_case()
-        items = self._baseline_items(sid)
-        if not items:
-            raise UserError("No ran baseline-recipe items for that session. Queue the Baseline snapshot recipe and run it first.")
-        key = self._host_key(sid)
-        d = private_dir(self._baseline_root() / key)
-        path = d / f"{datetime.now():%Y%m%d-%H%M%S}.json"
+        """Save what the session's baseline-recipe items printed as its host's baseline. Read and
+        written here (keep_baseline: off the event loop)."""
+        saved = self._write_baseline(*self._baseline_to_save(sid), lambda: self._baseline_items(sid), threading.Event())
+        self.log("baseline_saved", **saved)
+        return saved
+
+    async def keep_baseline(self, sid: str) -> dict:
+        """save_baseline(), the transcripts read and the baseline written off the event loop (_case_action)."""
+        saved = await self._case_action(self._write_baseline, *self._baseline_to_save(sid), self._baseline_reader(sid),
+                                        failed="the baseline wasn't saved")
+        self.log("baseline_saved", **saved)
+        return saved
+
+    def _baseline_to_save(self, sid: str) -> tuple:
+        case = self._need_case()
         # with the case's sensitivity and client, which decide where its lines may be compared and
         # sent from (_baseline_origin): the host's name or address alone says neither
-        data = {"host": key, "taken": datetime.now().isoformat(timespec="seconds"), "case": self.case.id,
-                "sensitivity": self.case.sensitivity, "client": self.case.client,
-                "sections": {k: {"command": c, "text": t} for k, (c, t) in items.items()}}
+        return self._baseline_root(), self._host_key(sid), {"case": case.id, "sensitivity": case.sensitivity,
+                                                            "client": case.client}
+
+    @staticmethod
+    def _write_baseline(root: Path, key: str, origin: dict, items: Callable[[], dict],
+                        given_up: threading.Event) -> dict:
+        """The baseline file of `key`, of the items `items()` reads (no engine state: run on a thread
+        of its own by keep_baseline)."""
+        found = items()
+        if not found:
+            raise UserError(Engine.NO_BASELINE_ITEMS)
+        d = private_dir(root / key)
+        path = d / f"{datetime.now():%Y%m%d-%H%M%S}.json"
+        data = {"host": key, "taken": datetime.now().isoformat(timespec="seconds"), **origin,
+                "sections": {k: {"command": c, "text": t} for k, (c, t) in found.items()}}
+        if given_up.is_set():            # nobody waits for it any more: nothing written
+            raise UserError("The baseline wasn't saved.")
         config_mod.write_atomic(path, utf8(json.dumps(data, ensure_ascii=False, indent=1)))
-        self.log("baseline_saved", host=key, path=str(path), sections=sorted(items))
-        return {"host": key, "path": str(path), "sections": sorted(items)}
+        return {"host": key, "path": str(path), "sections": sorted(found)}
 
     def _baseline_origin(self, data: dict) -> dict:
+        """Whose a saved baseline is, the open case as it is in memory (_origin_of)."""
+        return self._origin_of(data, self.case)
+
+    @staticmethod
+    def _origin_of(data: dict, open_case: Case | None) -> dict:
         """Whose a saved baseline is: {"case", "case_name", "client", "sensitivity"}. From the
         case it names while that exists (its sensitivity may have been raised, its client changed,
         since the baseline was saved), else from what was saved with it; "sensitivity" is None
-        when neither says (a baseline from before Nov 2026 whose case is gone)."""
+        when neither says (a baseline from before Nov 2026 whose case is gone). `open_case`: the
+        case open now, as it is in memory."""
         case_id = str(data.get("case", "")) if isinstance(data, dict) else ""
-        case = self.case if self.case and self.case.id == case_id else None
+        case = open_case if open_case and open_case.id == case_id else None
         if case is None and case_id:
             try:
-                case = Case.load(case_id)
-            except FromNewer:            # what a newer DA Toolkit has made of it isn't known here: the strictest
-                return {"case": case_id, "case_name": "", "client": str(data.get("client") or ""), "sensitivity": None}
+                case = Case.load(case_id, newer_ok=True)      # only read
             except (OSError, ValueError, KeyError, TypeError):
                 case = None
         if case is not None:
@@ -3804,12 +4118,16 @@ class Engine:
                 "sensitivity": stored if stored in SENSITIVITIES else None}
 
     def _baseline_refused(self, origin: dict) -> str:
-        """Why the open case may not compare against a baseline of this origin, or "" when it may.
+        """Why the open case may not compare against a baseline of this origin (_refused_by)."""
+        return self._refused_by(origin, self._need_case())
+
+    @staticmethod
+    def _refused_by(origin: dict, case: Case) -> str:
+        """Why `case` (the open case) may not compare against a baseline of this origin, or "" when it may.
         Baselines are filed by host name or address across all cases, and a diff is made to be
         sent to the case's model: lines captured in a case of higher sensitivity, or on another
         client's machine at the same private address, don't belong in it. One whose origin nobody
         knows is treated as the strictest."""
-        case = self._need_case()
         of = f"the case {origin['case_name']}" if origin["case_name"] else "a case that no longer exists"
         if origin["sensitivity"] is None:
             if case.sensitivity != SENSITIVITIES[-1]:
@@ -3828,10 +4146,23 @@ class Engine:
     def list_baselines(self, sid: str = "") -> list[dict]:
         """Saved baselines, newest first: every host's, or only those of the session's host. Each
         with its origin (_baseline_origin) and, with a case open, why that case may not use it
-        ("refused", "" when it may)."""
+        ("refused", "" when it may). Read here (read_baselines: off the event loop)."""
+        return self._baselines_listed(self._listed_baselines(self._baseline_root(), self._host_key(sid) if sid else "",
+                                                             self.case, threading.Event()))
+
+    async def read_baselines(self, sid: str = "") -> list[dict]:
+        """list_baselines(), the baselines and the cases they name read off the event loop (_case_action)."""
+        found = await self._case_action(self._listed_baselines, self._baseline_root(),
+                                        self._host_key(sid) if sid else "", self.case,
+                                        failed="the saved baselines weren't listed")
+        return self._baselines_listed(found)
+
+    @staticmethod
+    def _listed_baselines(root: Path, key: str, open_case: Case | None, given_up: threading.Event) -> list[dict]:
+        """Every saved baseline (of the host `key`, "" for every host's) with its origin, newest first
+        (no engine state: read on a thread of its own by read_baselines)."""
         out = []
-        root = self._baseline_root()
-        dirs = [root / self._host_key(sid)] if sid else sorted(root.iterdir()) if root.is_dir() else []
+        dirs = [root / key] if key else sorted(root.iterdir()) if root.is_dir() else []
         origins: dict[tuple, dict] = {}       # one look at each case, however many baselines it has
         for d in dirs:
             for f in sorted(d.glob("*.json")) if d.is_dir() else []:
@@ -3844,26 +4175,49 @@ class Engine:
                 case_id = str(data.get("case", ""))
                 mark = (case_id, str(data.get("sensitivity")), str(data.get("client")))
                 if mark not in origins:
-                    origins[mark] = self._baseline_origin(data)
-                origin = origins[mark]
+                    origins[mark] = Engine._origin_of(data, open_case)
                 sections = data.get("sections")
-                out.append({"host": d.name, "taken": data.get("taken", f.stem), "path": str(f), **origin,
-                            "refused": self._baseline_refused(origin) if self.case else "",
+                out.append({"host": d.name, "taken": data.get("taken", f.stem), "path": str(f), **origins[mark],
                             "sections": sorted(sections) if isinstance(sections, dict) else []})
         out.sort(key=lambda b: Path(b["path"]).name, reverse=True)
         return out
 
-    def _baseline_file(self, baseline_path: str) -> Path:
+    def _baselines_listed(self, found: list[dict]) -> list[dict]:
+        """The baselines found, each with why the open case may not use it ("refused")."""
+        for b in found:
+            origin = {k: b[k] for k in ("case", "case_name", "client", "sensitivity")}
+            b["refused"] = self._baseline_refused(origin) if self.case else ""
+        return found
+
+    @staticmethod
+    def _baseline_file_in(root: Path, baseline_path: str) -> Path:
         """A saved baseline's file: <baselines>/<host>/<name>.json and nothing else."""
         path = Path(baseline_path)
-        root = self._baseline_root().resolve()
+        root = root.resolve()
         if (path.suffix != ".json" or path.is_symlink() or not path.is_file()
                 or path.resolve().parent.parent != root or path.resolve().parent.is_symlink()):
             raise UserError("That is not a saved baseline.")
         return path
 
+    def _baseline_file(self, baseline_path: str) -> Path:
+        return self._baseline_file_in(self._baseline_root(), baseline_path)
+
     def delete_baseline(self, baseline_path: str) -> None:
-        path = self._baseline_file(baseline_path)
+        """Delete a saved baseline. Here (forget_baseline: off the event loop)."""
+        path = self._delete_baseline(self._baseline_root(), baseline_path, threading.Event())
+        self.log("baseline_deleted", host=path.parent.name, path=str(path))
+
+    async def forget_baseline(self, baseline_path: str) -> None:
+        """delete_baseline(), off the event loop (_case_action)."""
+        path = await self._case_action(self._delete_baseline, self._baseline_root(), baseline_path,
+                                       failed="the baseline wasn't deleted")
+        self.log("baseline_deleted", host=path.parent.name, path=str(path))
+
+    @staticmethod
+    def _delete_baseline(root: Path, baseline_path: str, given_up: threading.Event) -> Path:
+        path = Engine._baseline_file_in(root, baseline_path)
+        if given_up.is_set():
+            raise UserError(f"Did not delete {path.name}.")
         try:
             path.unlink()
             path.parent.rmdir()                    # the host's directory, once it holds no baseline
@@ -3871,9 +4225,10 @@ class Engine:
             pass
         if path.exists():
             raise UserError(f"Could not delete {path.name}.")
-        self.log("baseline_deleted", host=path.parent.name, path=str(path))
+        return path
 
-    def _read_baseline(self, path: Path) -> tuple[dict, dict, str]:
+    @staticmethod
+    def _read_baseline_with(path: Path, open_case: Case) -> tuple[dict, dict, str]:
         """(a saved baseline, its origin, why the open case may not use it or "")."""
         try:
             base = json.loads(path.read_text(encoding="utf-8"))
@@ -3881,28 +4236,49 @@ class Engine:
             raise UserError(f"The baseline {path.name} can't be read: {e}") from e
         if not isinstance(base, dict) or not isinstance(base.get("sections", {}), dict):
             raise UserError(f"The baseline {path.name} is not in the form DA Toolkit saves.")
-        origin = self._baseline_origin(base)
-        return base, origin, self._baseline_refused(origin)
+        origin = Engine._origin_of(base, open_case)
+        return base, origin, Engine._refused_by(origin, open_case)
+
+    def _read_baseline(self, path: Path) -> tuple[dict, dict, str]:
+        return self._read_baseline_with(path, self._need_case())
 
     def diff_baseline(self, sid: str, baseline_path: str = "") -> dict:
         """What changed on a session's host since a saved baseline, as text to send to the AI.
         Only against a baseline this case may use (_baseline_refused): the one chosen, or the
-        newest of the host's that it may."""
-        self._need_case()
-        key = self._host_key(sid)
+        newest of the host's that it may. Read here (compare_baseline: off the event loop)."""
+        diff = self._baseline_diff(*self._baseline_to_diff(sid, baseline_path), lambda: self._baseline_items(sid),
+                                   threading.Event())
+        self.log("baseline_diffed", host=diff["host"], baseline=diff["baseline"], changed=diff["changed"])
+        return diff
+
+    async def compare_baseline(self, sid: str, baseline_path: str = "") -> dict:
+        """diff_baseline(), the baselines and transcripts read off the event loop (_case_action)."""
+        diff = await self._case_action(self._baseline_diff, *self._baseline_to_diff(sid, baseline_path),
+                                       self._baseline_reader(sid), failed="the baseline wasn't compared")
+        self.log("baseline_diffed", host=diff["host"], baseline=diff["baseline"], changed=diff["changed"])
+        return diff
+
+    def _baseline_to_diff(self, sid: str, baseline_path: str) -> tuple:
+        return self._baseline_root(), self._host_key(sid), baseline_path, self._need_case()
+
+    @staticmethod
+    def _baseline_diff(root: Path, key: str, baseline_path: str, case: Case, items: Callable[[], dict],
+                       given_up: threading.Event) -> dict:
+        """diff_baseline()'s answer, against the items `items()` reads (no engine state: worked out on
+        a thread of its own by compare_baseline). `case`: the open case, as it was when it was asked."""
         if baseline_path:
-            path = self._baseline_file(baseline_path)
-            base, origin, refused = self._read_baseline(path)
+            path = Engine._baseline_file_in(root, baseline_path)
+            base, origin, refused = Engine._read_baseline_with(path, case)
             if refused:
                 raise UserError(refused)
         else:
-            files = sorted((self._baseline_root() / key).glob("*.json"), reverse=True)
+            files = sorted((root / key).glob("*.json"), reverse=True)
             if not files:
                 raise UserError(f"No saved baseline for {key}.")
             why = ""
             for path in files:
                 try:
-                    base, origin, refused = self._read_baseline(path)
+                    base, origin, refused = Engine._read_baseline_with(path, case)
                 except UserError as e:
                     refused = str(e)
                 if not refused:
@@ -3910,9 +4286,9 @@ class Engine:
                 why = why or refused
             else:
                 raise UserError(f"No saved baseline for {key} that this case may use. The newest: {why}")
-        current = self._baseline_items(sid)
+        current = items()
         if not current:
-            raise UserError("No ran baseline-recipe items for that session. Queue the Baseline snapshot recipe and run it first.")
+            raise UserError(Engine.NO_BASELINE_ITEMS)
         # Shown for sending to the AI, so redacted, as Send results and selections are: each text
         # before the two are compared, because a rule that reads a line from its start
         # (`password …`, `pass = …`, a .netrc line) doesn't know it behind a diff's + or -. Until
@@ -3944,7 +4320,6 @@ class Engine:
         body = defang("\n\n".join(parts))
         text = summary + ("\n\n" + body if parts else "")
         redactions = len(re.findall(r"\[REDACTED(?: [A-Z ]+)?\]", body))
-        self.log("baseline_diffed", host=key, baseline=str(path), changed=changed)
         return {"host": key, "baseline": str(path), "taken": base.get("taken"), "changed": changed, "same": same,
                 "missing": missing, "text": text, "redactions": redactions,
                 "case_name": origin["case_name"], "client": origin["client"], "sensitivity": origin["sensitivity"]}
@@ -5009,9 +5384,33 @@ class Engine:
 
     # ---------------------------------------------------------------- chat
 
+    async def send_photos(self, message: str = "", results: list[dict] | None = None,
+                          snippets: list[dict] | None = None, images: list | None = None, via: str = "") -> None:
+        """send(), its photos (cleaned already: clean_images) written into the case's folder off the
+        event loop (_case_action) first. Until Dec 2026 they were written on the loop."""
+        if not images:
+            return self.send(message, results, snippets, [], via)
+        self._ready_to_send(message, results, snippets, images)      # refused before anything is written
+        case = self.case
+        saved = await self._case_action(self._write_images, case, self.clean_images(images),
+                                        failed="the photo wasn't saved and nothing was sent")
+        if self.case is not case:
+            raise UserError("The case changed while the photo was being saved, so nothing was sent.")
+        self.send(message, results, snippets, [], via, saved=saved)
+
     def send(self, message: str = "", results: list[dict] | None = None,
-             snippets: list[dict] | None = None, images: list[str] | None = None, via: str = "") -> None:
-        """`via` is "phone" for a photo sent from the companion: the AI is told, and the chat shows it."""
+             snippets: list[dict] | None = None, images: list[str] | None = None, via: str = "",
+             saved: list[tuple[str, str]] | None = None) -> None:
+        """`via` is "phone" for a photo sent from the companion: the AI is told, and the chat shows it.
+        `saved`: the photos written already (send_photos), as _save_images gives them."""
+        message, results, snippets, prov, model, tier, _, fresh = self._ready_to_send(
+            message, results, snippets, images or saved)
+        saved_images = saved if saved is not None else self._save_images(self.clean_images(images or []))
+        self._send_ready(message, results, snippets, prov, model, tier, fresh, saved_images, via)
+
+    def _ready_to_send(self, message: str, results: list[dict] | None, snippets: list[dict] | None,
+                       images: list | None) -> tuple:
+        """What send() sends, cleaned, once it can be: UserError, with nothing written, when it can't."""
         results, snippets, images = results or [], snippets or [], images or []
         # text from the page can hold half an emoji (a lone surrogate), which no file takes
         message = clean_text(message)
@@ -5034,7 +5433,10 @@ class Engine:
         if results and not fresh and not (message.strip() or snippets or images):
             raise UserError(" ".join(f"#{n} is {_STATUS_WORDS.get(st, st)}." for n, st in unsent.items())
                             + " Nothing was sent.")
-        saved_images = self._save_images(self.clean_images(images))
+        return message, results, snippets, prov, model, tier, unsent, fresh
+
+    def _send_ready(self, message: str, results: list[dict], snippets: list[dict], prov, model: str, tier: str,
+                    fresh: list, saved_images: list[tuple[str, str]], via: str) -> None:
         # the first message of a case with words in it looks for similar past cases (off the loop, in
         # the turn), and so does the next one of a case resumed from before its runbooks were kept
         # (_similar_for). Until Nov 2026 only the very first message did: a case begun with a photo
@@ -5128,13 +5530,20 @@ class Engine:
     def _save_images(self, cleaned: list[images_mod.Cleaned]) -> list[tuple[str, str]]:
         """Store cleaned images in the case directory under a generic name, and return (file
         name, data URL of the CLEANED image) pairs. Only the cleaned image is ever stored or
-        sent; the audit log records the name."""
+        sent; the audit log records the name. Written here (send_photos: off the event loop)."""
+        return self._write_images(self.case, cleaned, threading.Event())
+
+    @staticmethod
+    def _write_images(case: Case, cleaned: list[images_mod.Cleaned], given_up: threading.Event) -> list[tuple[str, str]]:
+        """_save_images() into `case` (no engine state: run on a thread of its own by send_photos)."""
         out = []
         for image in cleaned:
-            n = 1 + sum(1 for _ in self.case.dir.glob("img-*"))
+            if given_up.is_set():        # nobody waits for them any more: no more written
+                raise UserError("The photo wasn't saved.")
+            n = 1 + sum(1 for _ in case.dir.glob("img-*"))
             name = f"img-{n}.{image.ext}"
-            config_mod.write_atomic(self.case.dir / name, image.data)
-            self.log("image_attached", file=name, bytes=len(image.data), metadata="stripped (re-encoded from pixels)")
+            config_mod.write_atomic(case.dir / name, image.data)
+            case.log("image_attached", file=name, bytes=len(image.data), metadata="stripped (re-encoded from pixels)")
             mime = "image/jpeg" if image.ext == "jpg" else "image/png"
             out.append((name, f"data:{mime};base64,{base64.b64encode(image.data).decode()}"))
         return out

@@ -431,7 +431,7 @@ def create_app(token: str, make_engine: Callable[[Callable[[dict], None]], Engin
         if not isinstance(image, str) or not image:
             raise HTTPException(400, "a photo is required")
         cleaned = await asyncio.to_thread(e.clean_images, [image])   # CPU-bound: not on the event loop
-        e.send(str(body.get("message", ""))[:4000], images=cleaned, via="phone")
+        await e.send_photos(str(body.get("message", ""))[:4000], images=cleaned, via="phone")
         return {"ok": True}
 
     @comp.post("/api/companion/hypotheses/{hid:path}")
@@ -636,10 +636,13 @@ def create_app(token: str, make_engine: Callable[[Callable[[dict], None]], Engin
         e.save_layout(body)
         return {"ok": True}
 
+    # what a case's folder is asked for is done off the event loop (Engine._case_action): one on a share
+    # that has gone froze the window, the terminals and the phone (until Dec 2026)
     @app.post("/api/case")
     async def new_case(body: dict, e: Engine = Depends(auth)):
-        e.new_case(str(body.get("name") or ""), str(body.get("sensitivity") or "open"), str(body.get("notes") or ""),
-                   client=str(body.get("client") or ""), history=bool(body.get("history")))
+        await e.start_case(str(body.get("name") or ""), str(body.get("sensitivity") or "open"),
+                           str(body.get("notes") or ""), client=str(body.get("client") or ""),
+                           history=bool(body.get("history")))
         return {"ok": True}
 
     @app.post("/api/clients")
@@ -649,11 +652,11 @@ def create_app(token: str, make_engine: Callable[[Callable[[dict], None]], Engin
 
     @app.post("/api/clients/{name:path}")
     async def rename_client(name: str, body: dict, e: Engine = Depends(auth)):
-        return {"ok": True, "cases": e.rename_client(name, str(body.get("name", ""))), "clients": e.cfg.clients}
+        return {"ok": True, "cases": await e.move_client(name, str(body.get("name", ""))), "clients": e.cfg.clients}
 
     @app.delete("/api/clients/{name:path}")
     async def delete_client(name: str, e: Engine = Depends(auth)):
-        return {"ok": True, "cases": e.delete_client(name), "clients": e.cfg.clients}
+        return {"ok": True, "cases": await e.move_client(name, None), "clients": e.cfg.clients}
 
     @app.get("/api/cases")
     async def list_cases(e: Engine = Depends(auth)):
@@ -661,19 +664,19 @@ def create_app(token: str, make_engine: Callable[[Callable[[dict], None]], Engin
 
     @app.post("/api/cases/delete")
     async def delete_cases(body: dict, e: Engine = Depends(auth)):
-        return e.delete_cases([str(i) for i in body.get("ids", [])])
+        return await e.remove_cases([str(i) for i in body.get("ids", [])])
 
     @app.post("/api/case/edit")
     async def edit_case(body: dict, e: Engine = Depends(auth)):
         notes = body.get("notes")
-        return e.edit_case(str(body.get("id", "")), str(body.get("name", "")), None if notes is None else str(notes),
-                           str(body.get("sensitivity") or "") or None,
-                           client=None if "client" not in body else str(body.get("client") or ""),
-                           history=None if "history" not in body else bool(body.get("history")))
+        return await e.change_case(str(body.get("id", "")), str(body.get("name", "")), None if notes is None else str(notes),
+                                   str(body.get("sensitivity") or "") or None,
+                                   client=None if "client" not in body else str(body.get("client") or ""),
+                                   history=None if "history" not in body else bool(body.get("history")))
 
     @app.post("/api/case/open")
     async def open_case(body: dict, e: Engine = Depends(auth)):
-        e.open_case(str(body.get("id", "")))
+        await e.resume_case(str(body.get("id", "")))
         return {"ok": True}
 
     @app.post("/api/sessions")
@@ -716,7 +719,7 @@ def create_app(token: str, make_engine: Callable[[Callable[[dict], None]], Engin
 
     @app.get("/api/queue/{num}/capture")
     async def capture(num: int, e: Engine = Depends(auth)):
-        return e.capture(num)
+        return await e.read_capture(num)
 
     @app.post("/api/queue/{num}/move")
     async def move_item(num: int, body: dict, e: Engine = Depends(auth)):
@@ -741,7 +744,7 @@ def create_app(token: str, make_engine: Callable[[Callable[[dict], None]], Engin
         images = body.get("images") or []
         if images:                              # decoded and re-encoded off the event loop
             images = await asyncio.to_thread(e.clean_images, images)
-        e.send(body.get("message", ""), body.get("results"), body.get("snippets"), images)
+        await e.send_photos(body.get("message", ""), body.get("results"), body.get("snippets"), images)
         return {"ok": True}
 
     @app.post("/api/web-search/{sid}")
@@ -802,20 +805,20 @@ def create_app(token: str, make_engine: Callable[[Callable[[dict], None]], Engin
     # baselines
     @app.get("/api/baselines")
     async def baselines(session_id: str = "", e: Engine = Depends(auth)):
-        return {"baselines": e.list_baselines(session_id)}
+        return {"baselines": await e.read_baselines(session_id)}
 
     @app.post("/api/baselines/delete")
     async def baseline_delete(body: dict, e: Engine = Depends(auth)):
-        e.delete_baseline(str(body.get("path", "")))
+        await e.forget_baseline(str(body.get("path", "")))
         return {"ok": True}
 
     @app.post("/api/baselines/save")
     async def baseline_save(body: dict, e: Engine = Depends(auth)):
-        return e.save_baseline(str(body.get("session_id", "")))
+        return await e.keep_baseline(str(body.get("session_id", "")))
 
     @app.post("/api/baselines/diff")
     async def baseline_diff(body: dict, e: Engine = Depends(auth)):
-        return e.diff_baseline(str(body.get("session_id", "")), str(body.get("baseline", "")))
+        return await e.compare_baseline(str(body.get("session_id", "")), str(body.get("baseline", "")))
 
     # tool cache
     @app.get("/api/tools")

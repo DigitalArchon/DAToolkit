@@ -107,6 +107,8 @@ class Case:
     messages: int | None = field(default=None, compare=False)
     _lock_fd: int | None = field(default=None, init=False, repr=False, compare=False)
     _writes: InOrder | None = field(default=None, init=False, repr=False, compare=False)
+    # saved by a newer DA Toolkit, and loaded only to be read (load's newer_ok): never written here
+    _newer: bool = field(default=False, init=False, repr=False, compare=False)
 
     @classmethod
     def create(cls, name: str, sensitivity: str, notes: str = "", root: Path | None = None,
@@ -128,15 +130,24 @@ class Case:
         return case
 
     @classmethod
-    def load(cls, case_id: str, root: Path | None = None) -> "Case":
+    def load(cls, case_id: str, root: Path | None = None, newer_ok: bool = False) -> "Case":
         """Reopen a case directory written by create(). Raises FromNewer for a case a newer DA
-        Toolkit saved (its case.json's format)."""
+        Toolkit saved (its case.json's format), unless `newer_ok`: then it is only to be read
+        from (what it is, for a baseline's origin), and write_meta refuses."""
         d = _case_dir(case_id, root)
         meta = _read_meta(d)
-        _check_format(meta.get("format"), CASE_FORMAT, "case.json")
-        return cls(name=meta["name"], sensitivity=meta["sensitivity"], notes=meta.get("notes", ""),
+        try:
+            _check_format(meta.get("format"), CASE_FORMAT, "case.json")
+            newer = False
+        except FromNewer:
+            if not newer_ok:
+                raise
+            newer = True
+        case = cls(name=meta["name"], sensitivity=meta["sensitivity"], notes=meta.get("notes", ""),
                    id=case_id, dir=d, started=meta.get("started", ""), client=meta.get("client", ""),
                    history=bool(meta.get("history", False)), messages=_count(meta.get("messages")))
+        case._newer = newer
+        return case
 
     # ------------------------------------------------------------ one DA Toolkit at a time
 
@@ -220,23 +231,29 @@ class Case:
         return out
 
     @staticmethod
-    def delete(case_id: str, root: Path | None = None) -> None:
+    def delete(case_id: str, root: Path | None = None, go_on=lambda: True) -> bool:
         """Remove a case directory and everything in it. Raises CaseInUse when another DA
-        Toolkit has the case open: its sessions are writing into it."""
+        Toolkit has the case open: its sessions are writing into it. `go_on()` is asked once the
+        case is held, before anything is removed: False, and nothing is (whoever asked has stopped
+        waiting for a folder that was slow to answer). Whether it was removed."""
         d = _case_dir(case_id, root)
         fd = _lock_dir(d)
         try:
+            if not go_on():
+                return False
             shutil.rmtree(d)
+            return True
         finally:
             if fd is not None:
                 os.close(fd)
 
     def edit(self, name: str, notes: str, sensitivity: str | None = None, client: str | None = None,
-             history: bool | None = None) -> None:
+             history: bool | None = None, write: bool = True) -> bool:
         """Rename the case, replace its notes, raise its sensitivity, and change its client and
         whether that client's history is used (None: unchanged). Sensitivity only goes up: what
         was sent under the old level has been sent, and a lower level would allow more models to
-        see the conversation so far. The directory keeps its original id."""
+        see the conversation so far. The directory keeps its original id. Whether anything
+        changed; with `write` False case.json is left to the caller (write_meta)."""
         sensitivity = sensitivity or self.sensitivity
         if sensitivity not in SENSITIVITIES:
             raise ValueError(f"Unknown sensitivity {sensitivity}")
@@ -245,22 +262,29 @@ class Case:
         client = self.client if client is None else client
         history = self.history if history is None else bool(history)
         if (name, notes, sensitivity, client, history) == (self.name, self.notes, self.sensitivity, self.client, self.history):
-            return
+            return False
         self.log("case_edited", name=name, notes=notes, sensitivity=sensitivity, client=client, history=history,
                  old_name=self.name, old_notes=self.notes, old_sensitivity=self.sensitivity, old_client=self.client,
                  old_history=self.history)
         self.name, self.notes, self.sensitivity, self.client, self.history = name, notes, sensitivity, client, history
-        self.write_meta()
+        if write:
+            self.write_meta()
+        return True
 
-    def set_client(self, client: str) -> None:
-        """The client was renamed or deleted in the config: follow it."""
+    def set_client(self, client: str, write: bool = True) -> bool:
+        """The client was renamed or deleted in the config: follow it. Whether it changed; with
+        `write` False case.json is left to the caller (write_meta)."""
         if client == self.client:
-            return
+            return False
         self.log("client_changed", client=client, old_client=self.client)
         self.client = client
-        self.write_meta()
+        if write:
+            self.write_meta()
+        return True
 
     def write_meta(self) -> None:
+        if self._newer:
+            raise FromNewer()
         _write_json(self.dir / "case.json", {"format": CASE_FORMAT, "name": self.name, "sensitivity": self.sensitivity,
                                              "notes": self.notes, "started": self.started,
                                              "client": self.client, "history": self.history,
