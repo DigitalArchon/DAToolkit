@@ -16,7 +16,7 @@ from datetime import datetime
 from pathlib import Path
 
 from .config import data_dir, private_dir, write_atomic
-from .offloop import InOrder
+from .offloop import InOrder, LatestWriter
 
 SENSITIVITIES = ("open", "confidential", "sovereign")
 # The file in a case's directory that the DA Toolkit which has the case open holds a lock on
@@ -29,6 +29,8 @@ BACKUP_SUFFIX = ".bak"
 # case's folder answers
 LOG_WAIT_SECONDS = 1.0
 _writes_made = threading.Lock()         # Case.writes, made once per case
+# Case.state_writer: one writer to each case folder, whichever Case object stands for it
+_state_writers: dict[str, LatestWriter] = {}
 
 
 class CaseInUse(Exception):
@@ -344,6 +346,17 @@ class Case:
             if self._writes is None:
                 self._writes = InOrder("datoolkit-case-log")
             return self._writes
+
+    @property
+    def state_writer(self) -> LatestWriter:
+        """The writer of the case's state.json (Engine._persist): one to each case folder, so a
+        save of one case is never dropped for another's, and a case opened again (a Case of its
+        own for the same folder) writes after what it still had waiting."""
+        with _writes_made:
+            writer = _state_writers.get(str(self.dir))
+            if writer is None:
+                writer = _state_writers[str(self.dir)] = LatestWriter("datoolkit-case-state")
+            return writer
 
     def log(self, event: str, **data) -> None:
         """One line of the case's audit log, events.jsonl: written when this returns on a disk

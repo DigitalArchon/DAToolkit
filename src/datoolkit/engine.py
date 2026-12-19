@@ -27,7 +27,7 @@ from urllib.parse import unquote_plus, urlparse
 
 from . import config as config_mod
 from . import creds, recipes, search, tools_cache
-from .offloop import LatestWriter, TimedOut, on_own_thread
+from .offloop import TimedOut, on_own_thread
 from . import export as export_mod
 from .case import LOG_WAIT_SECONDS, SENSITIVITIES, Case, _slug, clean_text, fence, utf8
 from .config import Config, Host, Provider, data_dir, private_dir
@@ -531,8 +531,10 @@ class Engine:
         self._ssh_hostnames: dict[tuple, str] = {}      # a host's settings -> the address ssh resolves them to
         self._review_slots = asyncio.Semaphore(REVIEW_CONCURRENCY)
         self._writeups: set[asyncio.Future] = set()     # write-ups under way (stop_writeups)
-        self._state_writer = LatestWriter("datoolkit-case-state")     # state.json (_persist)
-        self._state_slow_said = False
+        # cases left (another opened) whose last state was still being written: held by this DA
+        # Toolkit until it is on the disk (_let_go_of), by id
+        self._lingering: dict[str, Case] = {}
+        self._state_slow_said: set[str] = set()     # cases told their folder isn't answering (_persist)
         self._reviewer_attest = asyncio.Lock()          # one attestation of a TEE reviewer, not one per review
 
     # ---------------------------------------------------------------- lifecycle
@@ -603,11 +605,13 @@ class Engine:
         if self.case:
             case = self.case
             try:                         # its last state and log lines written first, if its folder answers
-                await on_own_thread(lambda: self._state_writer.idle(2.0) and case.writes.idle(1.0), seconds=3,
+                await on_own_thread(lambda: case.state_writer.idle(2.0) and case.writes.idle(1.0), seconds=3,
                                     name="datoolkit-case-state-flush")
             except Exception:  # noqa: BLE001 - not written: Quit goes on
                 pass
-            self.case.unlock()           # the case is another DA Toolkit's to open from here on
+            # the case is another DA Toolkit's to open from here on, once its last state is on the
+            # disk: still being written, it stays held until it is, or for as long as the process runs
+            self._let_go_of(case, quiet=True)
         try:
             # on a daemon thread, let go of after 4 seconds (offloop): the container left to stop on its own
             await on_own_thread(self.guacd.stop, seconds=4, name="datoolkit-guacd-stop")
@@ -1966,6 +1970,11 @@ class Engine:
                     self.chat[index].update(kept)
                     self._changed()
                     self._persist()
+            elif case.id in self._lingering:
+                # its last state still being written: patched after it, by the writer, or that
+                # write would put "checking" back
+                holder = self._lingering[case.id]
+                holder.state_writer.after(lambda: holder.patch_chat_entry(index, {"tee_signature": "checking"}, **kept))
             else:
                 case.patch_chat_entry(index, {"tee_signature": "checking"}, **kept)
         except (OSError, ValueError, StopIteration):     # deleted meanwhile, or no longer readable
@@ -2288,6 +2297,9 @@ class Engine:
             if self.case and cid == self.case.id:
                 errors.append(f"{cid}: it is the open case; start or open another case first")
                 continue
+            if cid in self._lingering:
+                errors.append(f"{cid}: " + self.LINGERING.format(name=self._lingering[cid].name))
+                continue
             try:
                 Case.delete(cid)
                 deleted.append(cid)
@@ -2314,6 +2326,8 @@ class Engine:
             client = self._known_client(client)
         if self.case and case_id == self.case.id:
             case = self.case
+        elif case_id in self._lingering:
+            raise UserError(self.LINGERING.format(name=self._lingering[case_id].name))
         else:
             try:
                 case = Case.load(case_id)
@@ -2382,6 +2396,8 @@ class Engine:
         for c in Case.list_all():
             if c.get("client", "") != client:
                 continue
+            if c["id"] in self._lingering:      # its old client would be written back with its last state
+                raise UserError(self.LINGERING.format(name=c["name"]) + " Nothing was changed.")
             try:
                 out.append(self.case if self.case and c["id"] == self.case.id else Case.load(c["id"]))
             except (OSError, ValueError):
@@ -2457,6 +2473,10 @@ class Engine:
         """Resume a case from disk: conversation, chat history and queue. Sessions carry over."""
         if self.busy:
             raise UserError("Wait for the AI to finish (or stop it) before opening a case.")
+        if case_id in self._lingering:
+            # its folder hasn't taken its last state: what is on the disk is older than what was left,
+            # and opened from there, its next save would put the older over the newer
+            raise UserError(self.LINGERING.format(name=self._lingering[case_id].name))
         unreadable = (OSError, ValueError, TypeError, KeyError, AttributeError)
         try:
             case = Case.load(case_id)
@@ -2541,11 +2561,51 @@ class Engine:
 
     def _switch_case(self, case: Case) -> None:
         """`case`, held by this DA Toolkit, becomes the open case; the one open until now is let
-        go for another DA Toolkit to open."""
+        go for another DA Toolkit to open (_let_go_of)."""
         old, self.case = self.case, case
         if old and old is not case:
-            self._state_writer.idle(PERSIST_WAIT_SECONDS)     # its last state written first, if its folder answers
-            old.unlock()
+            self._let_go_of(old)
+
+    LINGERING = ("{name}'s last changes are still being written to its folder, which isn't answering: try again "
+                 "once it has taken them.")
+
+    def _let_go_of(self, case: Case, quiet: bool = False) -> None:
+        """Let another DA Toolkit open `case`, which this one has had open, once the last state
+        handed to its writer is on the disk. Until then it stays held here (in _lingering), and is
+        let go of when the write is done, or with the process. Until Dec 2026 it was let go of after
+        a second whatever the write was doing: a second DA Toolkit could then open the case and
+        change it, and the first one's delayed write put the state from before back over it."""
+        if self.case is not None and self.case is not case and self.case.id == case.id:
+            return                      # opened again: the open case holds what this one held
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None
+
+        def release(tell: bool = True) -> None:      # on the event loop when there is one
+            if self._lingering.get(case.id) is case:
+                del self._lingering[case.id]
+                case.unlock()
+                if tell:
+                    self._state_written(case)
+
+        def on_loop() -> None:          # on the writer's thread
+            try:
+                if loop is None:
+                    raise RuntimeError("no event loop")
+                loop.call_soon_threadsafe(release)
+            except RuntimeError:        # no loop, or it has closed (the app quit): let go here, telling no one
+                release(tell=False)
+
+        self._lingering[case.id] = case
+        if not case.state_writer.when_idle(on_loop):
+            self._lingering.pop(case.id, None)
+            case.unlock()
+            return
+        if not quiet:
+            self.emit("toast", level="warn", text=(
+                f"{case.name}'s folder still hasn't taken its last changes: they are written when it answers, and "
+                "until then the case can't be opened, here or in another DA Toolkit."))
 
     # ---------------------------------------------------------------- the chat box's draft
 
@@ -2634,25 +2694,40 @@ class Engine:
             with lock:
                 said["error"], late = error, said["late"]
             if late:                     # nobody waits for it any more: it says how it went
-                loop.call_soon_threadsafe(self._state_unsaved if error else self._state_written, *([error] if error else []))
+                try:
+                    if error:
+                        loop.call_soon_threadsafe(self._state_unsaved, error, case)
+                    else:
+                        loop.call_soon_threadsafe(self._state_written, case)
+                except RuntimeError:     # the loop has closed (the app quit): nobody to tell
+                    pass
 
-        in_time = self._state_writer.submit(write, PERSIST_WAIT_SECONDS)
+        in_time = case.state_writer.submit(write, PERSIST_WAIT_SECONDS)
         with lock:
             said["late"] = not in_time
             error = said["error"]
+        if in_time and not error:
+            self._state_slow_said.discard(case.id)  # answering again: said again if it stops
         if error:
-            self._state_unsaved(error)
-        elif not in_time and not self._state_slow_said:
-            self._state_slow_said = True
+            self._state_unsaved(error, case)
+        elif not in_time and case.id not in self._state_slow_said:
+            self._state_slow_said.add(case.id)
             self.emit("toast", level="error", text=f"The folder of {case.name} isn't answering: its state is kept "
                                                    "here and written when it answers.")
 
-    def _state_unsaved(self, e: OSError) -> None:
-        self.emit("toast", level="error", text=f"Could not save case state: {e}")
+    def _state_unsaved(self, e: OSError, case: Case | None = None) -> None:
+        if case is None or (self.case and self.case.id == case.id):
+            self.emit("toast", level="error", text=f"Could not save case state: {e}")
+        else:
+            self.emit("toast", level="error", text=f"Could not save the state of {case.name}: {e}")
 
-    def _state_written(self) -> None:
-        if self._state_slow_said:
-            self._state_slow_said = False
+    def _state_written(self, case: Case) -> None:
+        """A state written after its caller stopped waiting (a folder slow to answer)."""
+        if case.id not in self._state_slow_said or not case.state_writer.idle(0):
+            return                       # never said to be late, or a newer state is still to be written
+        self._state_slow_said.discard(case.id)
+        if not (self.case and self.case.id == case.id):
+            self.emit("toast", level="info", text=f"The folder of {case.name} answered: its last changes are saved.")
 
     # ---------------------------------------------------------------- sessions
 

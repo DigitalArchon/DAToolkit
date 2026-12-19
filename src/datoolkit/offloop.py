@@ -58,64 +58,107 @@ async def on_own_thread(fn: Callable[..., Any], *args, seconds: float | None = N
 
 
 class LatestWriter:
-    """Writes of a file that is written again and again (a case's state.json after every change),
-    done on a daemon thread of their own, one at a time; of those waiting, only the newest is
-    done (each is the whole file as it is now). The caller waits a short while for its write, so
-    on a disk that answers it is done when the call returns, as a write made in place is; past
-    that, and without waiting at all while a write before it is still at it after that long (a
-    folder on a share that has gone), it goes on, and the write is done when the folder answers."""
+    """Writes of one file that is written again and again (a case's state.json after every change),
+    done on a daemon thread of their own, one at a time. Of the whole-file writes waiting their
+    turn, only the newest is done (each is the whole file as it is now); a job handed over with
+    after() is never dropped, and a write handed over after it waits its turn behind it. The
+    caller waits a short while for its write, so on a disk that answers it is done when the call
+    returns, as a write made in place is; past that, and without waiting at all while a write
+    before it is still at it after that long (a folder on a share that has gone), it goes on, and
+    the write is done when the folder answers.
+
+    One writer to one file (Case.state_writer): a write waiting for one file is never dropped for
+    another's. Until Dec 2026 one writer served every case, and the first save of a case opened
+    while the last save of the case before it was still waiting its turn (its folder slow to
+    answer) dropped that save for its own: the last change made in the case before was lost."""
+
+    # a thread with nothing to write for this long ends (submit starts another)
+    IDLE_SECONDS = 30.0
 
     def __init__(self, name: str = "datoolkit-writer"):
         self._name = name
         self._lock = threading.Lock()
         self._wake = threading.Event()
-        self._next: tuple[Callable[[], None], threading.Event] | None = None
+        self._jobs: deque = deque()             # (job, its done Event, whether it is a whole-file write)
         self._since: float | None = None       # when the write under way began
         self._thread: threading.Thread | None = None
+        self._when_idle: list[Callable[[], None]] = []
 
     def submit(self, write: Callable[[], None], wait: float) -> bool:
         """`write` (which says its own errors) on the writer's thread; whether it was done within
-        `wait` seconds. A write still waiting its turn is dropped for this one."""
+        `wait` seconds. A whole-file write still waiting its turn, with nothing handed over
+        between it and this one, is dropped for this one."""
         done = threading.Event()
         with self._lock:
             stuck = self._since is not None and time.monotonic() - self._since > wait
-            if self._next is not None:
-                self._next[1].set()             # dropped for this newer one, which writes the same file
-            self._next = (write, done)
-            if self._thread is None or not self._thread.is_alive():
-                self._thread = threading.Thread(target=self._run, name=self._name, daemon=True)
-                self._thread.start()
-            self._wake.set()
+            if self._jobs and self._jobs[-1][2]:
+                self._jobs.pop()[1].set()       # dropped for this newer one, which writes the same file whole
+            self._jobs.append((write, done, True))
+            self._start()
         return False if stuck else done.wait(wait)
+
+    def after(self, job: Callable[[], None]) -> None:
+        """`job` (which says its own errors) on the writer's thread, once what was handed over
+        before it is done; never dropped for a newer write."""
+        with self._lock:
+            self._jobs.append((job, threading.Event(), False))
+            self._start()
+
+    def when_idle(self, fn: Callable[[], None]) -> bool:
+        """`fn()` on the writer's thread once nothing is waiting or under way: after the writes
+        handed over by then, and any handed over before they are done. False, and `fn` not called,
+        when nothing is waiting or under way now."""
+        with self._lock:
+            if not self._jobs and self._since is None:
+                return False
+            self._when_idle.append(fn)
+            return True
 
     def idle(self, timeout: float) -> bool:
         """Wait up to `timeout` for the writes handed to it to be done; whether they are."""
         end = time.monotonic() + timeout
         while True:
             with self._lock:
-                if self._next is None and self._since is None:
+                if not self._jobs and self._since is None:
                     return True
             if time.monotonic() >= end:
                 return False
             time.sleep(0.01)
 
+    def _start(self) -> None:
+        """Wake the writer's thread, starting one if there is none (called with the lock held)."""
+        if self._thread is None or not self._thread.is_alive():
+            self._thread = threading.Thread(target=self._run, name=self._name, daemon=True)
+            self._thread.start()
+        self._wake.set()
+
     def _run(self) -> None:
         while True:
-            self._wake.wait()
+            woke = self._wake.wait(self.IDLE_SECONDS)
             with self._lock:
-                self._wake.clear()
-                job, self._next = self._next, None
-                if job is None:
+                if not self._jobs:
+                    self._wake.clear()
+                    if not woke:            # nothing for a while: the thread ends (_start makes another)
+                        self._thread = None
+                        return
                     continue
+                job, done, _ = self._jobs.popleft()
                 self._since = time.monotonic()
             try:
-                job[0]()
+                job()
             except Exception:  # noqa: BLE001 - a write says its own errors
                 pass
-            finally:
-                with self._lock:
-                    self._since = None
-                job[1].set()
+            calls: list[Callable[[], None]] = []
+            with self._lock:
+                self._since = None
+                if not self._jobs:
+                    calls, self._when_idle = self._when_idle, []
+            done.set()
+            for call in calls:
+                try:
+                    call()
+                except Exception:  # noqa: BLE001 - whoever asked says its own errors
+                    pass
 
 
 class InOrder:

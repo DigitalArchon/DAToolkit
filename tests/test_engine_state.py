@@ -156,7 +156,7 @@ async def test_the_case_state_is_written_off_the_event_loop_and_a_folder_that_do
         assert threading.current_thread() not in written_on
     finally:
         answer.set()
-    assert engine._state_writer.idle(5)
+    assert engine.case.state_writer.idle(5)
     state = json.loads((engine.case.dir / "state.json").read_text())
     assert state["hypotheses"][0]["text"] == "change 3", "the newest written once the folder answers"
     assert len(written_on) == 2, "the one in between dropped for it"

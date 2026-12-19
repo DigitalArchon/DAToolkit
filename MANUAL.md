@@ -1611,7 +1611,7 @@ without a short limit, and every wait has one.
 | The keyring (Secret Service) | 2 seconds a call | counted as locked; while that call still waits, the next ones fail at once |
 | A file on a network share (a tool added, a file saved with **Save as…**) | 10 seconds without progress | let go of, and said; a large file on a slow share still goes through |
 | The case folder (timeline, a transcript, the exports, the case list, the search of past cases) | 30 seconds | said; the window goes on meanwhile |
-| The case's state, written after every change | 1 second | the app goes on, says once that the folder isn't answering, and writes the newest state when it does |
+| The case's state, written after every change | 1 second | the app goes on, says once that the folder isn't answering, and writes the newest state when it does; a case left meanwhile can't be opened, here or in another DA Toolkit, until its last state is written |
 | An SSH host's connection | 10 seconds | ssh gives up (a `ConnectTimeout` of the host's own wins) |
 | Programs run for an answer (podman or docker for guacd, `ssh -G`, `apt-cache`) | each its own, 5 to 60 seconds | killed, and given 2 seconds more to go before they are let go of |
 | Another DA Toolkit's turn with guacd's container | 30 seconds | said; the container is left to the other |
