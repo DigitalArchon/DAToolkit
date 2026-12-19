@@ -14,6 +14,6 @@
   <url type="homepage">https://github.com/DigitalArchon/DAToolkit</url>
   <content_rating type="oars-1.1"/>
   <releases>
-    <release version="@VERSION@" date="@DATE@"/>
+    <release version="@VERSION@" date="@DATE@" type="@RELEASE_TYPE@"/>
   </releases>
 </component>

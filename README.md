@@ -3,10 +3,12 @@
 A gated AI diagnostic console for Linux. You describe a problem; the AI proposes commands;
 **you** decide what runs and what output the AI gets to see.
 
-> [!WARNING]
-> **Beta.** DA Toolkit is beta software and is not intended for production use. Use it at
-> your own risk. It helps you run commands on real systems, so read every command before
-> you run it: the risk labels and reviews are aids, not guarantees.
+> [!NOTE]
+> DA Toolkit helps you run commands on real systems, so read every command before you run
+> it: the risk labels and reviews are aids, not guarantees. The output you choose to share,
+> and any screenshot you send, go to the providers of the models the case uses, and the
+> case's sensitivity decides which models those may be: see
+> [security and privacy](docs/security-and-privacy.md).
 
 ![DA Toolkit working a disk-full case on a Linux server: the AI's hypotheses and proposed commands on the left, the SSH session on the right, the command queue with risk badges below](docs/screenshot.png)
 

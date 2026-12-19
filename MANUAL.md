@@ -3,9 +3,6 @@
 This is the full reference. For what DA Toolkit is and how to install it, see the
 [README](README.md).
 
-> **Beta.** DA Toolkit is beta software and is not intended for production use. Use it at
-> your own risk.
-
 ## Contents
 
 - [First run](#first-run)

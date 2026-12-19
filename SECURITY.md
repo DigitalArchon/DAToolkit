@@ -10,7 +10,7 @@ but reports are taken seriously and credited in the fix unless you'd rather not 
 
 ## Supported versions
 
-DA Toolkit is in beta. Only the latest release (or `master`) gets fixes.
+Only the latest release (or `master`) gets fixes.
 
 ## What's in scope
 
