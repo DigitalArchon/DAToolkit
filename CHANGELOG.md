@@ -15,7 +15,7 @@ AppImage's SHA-256 are; every AppImage can be rebuilt from its tag, byte for byt
 
 ### It never freezes
 
-- **A case folder that doesn't answer no longer freezes the window.** Starting, opening, editing or deleting a case, renaming a client across its cases, attaching a photo, reading a command's output back and saving, listing, comparing or deleting a baseline were done where the window, the terminals and the phone are served: a cases folder on a network share that had gone froze all of them. Each now has 10 seconds, after which you're told the folder didn't answer and nothing was done.
+- **A case folder that doesn't answer no longer freezes the window.** Starting, opening, editing or deleting a case, renaming a client across its cases, attaching or describing a photo, reading a command's output or a transcript back, saving, listing, comparing or deleting a baseline, applying or undoing a compaction, saving a write-up and opening a session were done where the window, the terminals and the phone are served: a cases folder on a network share that had gone froze all of them. Each now has a limit (10 seconds, or one for what a new session looks up), after which you're told the folder didn't answer and nothing was done.
 
 ### Also
 
