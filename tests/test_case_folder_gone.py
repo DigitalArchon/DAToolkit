@@ -7,6 +7,7 @@ and what the folder does once it answers is not used."""
 
 import asyncio
 import base64
+import json
 import threading
 import time
 from pathlib import Path
@@ -66,6 +67,7 @@ async def _asked(engine, method, path, body, gate):
 def stuck(env, monkeypatch):  # noqa: F811
     engine, fake, _ = env
     monkeypatch.setattr(engine_mod, "CASE_ACTION_SECONDS", LIMIT, raising=False)
+    monkeypatch.setattr(engine_mod, "CASE_READ_SECONDS", LIMIT)
     return engine, fake, monkeypatch, threading.Event()
 
 
@@ -183,13 +185,65 @@ def _delete_baseline(engine, mp, gate):
     return "POST", "/api/baselines/delete", {"path": saved["path"]}, lambda: Path(saved["path"]).exists()
 
 
+async def _compact_apply(engine, mp, gate, fake):
+    from test_compact import _three_exchanges
+    from test_research import say
+
+    await _three_exchanges(engine, fake)
+    fake.responses.append(say("Summary."))
+    await engine.compact_preview(1)
+    before = list(engine.conv)
+    mp.setattr(config_mod, "write_atomic", _stuck_until(gate, config_mod.write_atomic,
+                                                         lambda path, *a, **k: "before-compact" in Path(path).name))
+    return "POST", "/api/context/compact/apply", {"summary": "Summary."}, \
+        lambda: engine.conv == before and not engine.compactions
+
+
+async def _compact_undo(engine, mp, gate, fake):
+    from test_compact import _three_exchanges
+    from test_research import say
+
+    await _three_exchanges(engine, fake)
+    fake.responses.append(say("Summary."))
+    await engine.compact_preview(1)
+    engine.compact_apply("Summary.")
+    mp.setattr(Path, "read_text", _stuck_until(gate, Path.read_text, lambda self, *a, **k: "before-compact" in self.name))
+    return "POST", "/api/context/compact/undo", None, lambda: len(engine.compactions) == 1
+
+
+def _transcript(engine, mp, gate, fake):
+    engine.open_session("local")
+    sid = engine.sessions.roster()[0]["id"]
+    mp.setattr(Case, "transcript_file", _stuck_until(gate, Case.transcript_file))
+    return "GET", f"/api/case/transcript?sid={sid}", None, lambda: True
+
+
+def _write_up(engine, mp, gate, fake):
+    engine.select_model("Fake", "anthropic/claude-opus-5.5")
+    engine.conv.append({"role": "user", "content": "web01 is slow"})
+
+    async def complete(client, prov, model, messages, replies=None):
+        return "SUMMARY"
+    engine._complete = complete
+    mp.setattr(config_mod, "write_atomic", _stuck_until(gate, config_mod.write_atomic,
+                                                         lambda path, *a, **k: Path(path).name == "ticket-summary.md"))
+    return "POST", "/api/export/summary", None, \
+        lambda: "ticket_summary" not in [json.loads(line)["event"] for line in
+                                         (engine.case.dir / "events.jsonl").read_text().splitlines()]
+
+
+_WITH_FAKE = (_compact_apply, _compact_undo, _transcript, _write_up)
+
+
 @pytest.mark.parametrize("action", [_new_case, _open_case, _edit_case, _delete_cases, _rename_client, _send_photo,
-                                    _capture, _save_baseline, _list_baselines, _diff_baseline, _delete_baseline],
+                                    _capture, _save_baseline, _list_baselines, _diff_baseline, _delete_baseline,
+                                    _compact_apply, _compact_undo, _transcript, _write_up],
                          ids=lambda f: f.__name__.strip("_"))
 async def test_a_case_folder_that_doesnt_answer_doesnt_stop_the_window(stuck, action):
-    engine, _, mp, gate = stuck
+    engine, fake, mp, gate = stuck
     engine.new_case("open now", "open")
-    method, path, body, nothing_used = action(engine, mp, gate)
+    asked = action(engine, mp, gate, fake) if action in _WITH_FAKE else action(engine, mp, gate)
+    method, path, body, nothing_used = (await asked) if asyncio.iscoroutine(asked) else asked
     r, took, ticks = await _asked(engine, method, path, body, gate)
     assert took < ANSWERS_AFTER - 1, f"the page waited {took:.1f} s for the folder"
     assert ticks >= 10, "the event loop stood still while the folder didn't answer"
@@ -226,3 +280,58 @@ async def test_a_session_opens_in_a_case_whose_folder_doesnt_answer(env, monkeyp
         gate.set()
     assert took < ANSWERS_AFTER - 1, f"opening the session waited {took:.1f} s for the folder"
     engine.close_session(sid)
+
+
+async def test_a_requests_photos_are_named_in_its_log_without_waiting_on_a_folder_that_doesnt_answer(env, monkeypatch):  # noqa: F811
+    """The request log names each photo by its file in the case, found by reading every photo of the case, on the
+    event loop as the request was logged: a folder that didn't answer held the turn and the window up for good."""
+    engine, _, _ = env
+    engine.new_case("open now", "open")
+    (engine.case.dir / "img-1.png").write_bytes(b"an earlier photo")
+    folder = str(engine.case.dir)
+    gate = threading.Event()
+    monkeypatch.setattr(Path, "glob", _stuck_until(gate, Path.glob, lambda self, *a, **k: str(self).startswith(folder)))
+    answers = threading.Timer(ANSWERS_AFTER, gate.set)
+    answers.start()
+    try:
+        started = time.monotonic()
+        name = engine._image_name("data:image/png;base64," + base64.b64encode(b"an earlier photo").decode())
+        took = time.monotonic() - started
+    finally:
+        answers.cancel()
+        gate.set()
+    assert took < ANSWERS_AFTER - 1, f"logging the request waited {took:.1f} s for the folder"
+    assert name == "image"                  # not known yet: named once the folder answers
+    assert engine._image_name("data:image/png;base64," + base64.b64encode(b"an earlier photo").decode()) == "img-1.png"
+
+
+async def test_an_images_description_is_kept_without_waiting_on_a_folder_that_doesnt_answer(stuck):
+    """The vision helper's description of a photo was written into the case folder on the event loop."""
+    from test_models import _png, _text_model_with_helper
+
+    engine, fake, mp, gate = stuck
+    _text_model_with_helper(engine)
+    engine.save_settings({"vision_model": "Fake|anthropic/claude-opus-5.5"})
+    fake.completions.append("Menu: 0) Logout  8) Shell.")
+    mp.setattr(config_mod, "write_atomic", _stuck_until(gate, config_mod.write_atomic,
+                                                         lambda path, *a, **k: Path(path).name == "image-descriptions.json"))
+    ticks = 0
+
+    async def tick():
+        nonlocal ticks
+        while True:
+            await asyncio.sleep(0.01)
+            ticks += 1
+    ticker = asyncio.create_task(tick())
+    answers = threading.Timer(ANSWERS_AFTER, gate.set)
+    answers.start()
+    try:
+        started = time.monotonic()
+        desc = await engine._describe_image("img-1.png", _png(), "")
+        took = time.monotonic() - started
+    finally:
+        ticker.cancel()
+        answers.cancel()
+        gate.set()
+    assert "8) Shell" in desc["text"] and engine._img_desc["img-1.png"] is desc     # described, and kept here
+    assert took < ANSWERS_AFTER - 1 and ticks >= 10

@@ -859,12 +859,12 @@ def create_app(token: str, make_engine: Callable[[Callable[[dict], None]], Engin
 
     @app.post("/api/context/compact/apply")
     async def context_compact_apply(body: dict, e: Engine = Depends(auth)):
-        e.compact_apply(str(body.get("summary", "")))
+        await e.apply_compaction(str(body.get("summary", "")))
         return {"ok": True}
 
     @app.post("/api/context/compact/undo")
     async def context_compact_undo(e: Engine = Depends(auth)):
-        e.compact_undo()
+        await e.undo_compaction()
         return {"ok": True}
 
     @app.get("/api/case/timeline")

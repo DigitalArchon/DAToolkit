@@ -359,6 +359,14 @@ def _images_in(m) -> int:
     return sum(1 for p in content if isinstance(p, dict) and p.get("type") == "image_url") if isinstance(content, list) else 0
 
 
+def _photos_in(folder: Path) -> dict[str, str]:
+    """sha256 -> file name of each photo in a case folder; none when it can't be read."""
+    try:
+        return {hashlib.sha256(f.read_bytes()).hexdigest(): f.name for f in sorted(folder.glob("img-*"))}
+    except OSError:
+        return {}
+
+
 def _names_in(folder: Path) -> set[str]:
     """The names in a folder; none when it can't be read."""
     try:
@@ -4605,7 +4613,23 @@ class Engine:
 
     def compact_apply(self, summary: str) -> None:
         """Replace the exchanges summarised by compact_preview with the (possibly edited)
-        summary. The old conversation is kept in the case folder, for compact_undo and the record."""
+        summary. The old conversation is kept in the case folder, for compact_undo and the record:
+        written here (apply_compaction: off the event loop)."""
+        summary = self._compaction_ready(summary)
+        pending = self._compact_pending
+        self._compacted(summary, self._keep_before_compaction(self.case, self.conv, pending, threading.Event()))
+
+    async def apply_compaction(self, summary: str) -> None:
+        """compact_apply(), the old conversation written into the case folder off the event loop (_case_action)."""
+        summary = self._compaction_ready(summary)
+        case, conv, pending = self.case, self.conv, self._compact_pending
+        backup = await self._case_action(self._keep_before_compaction, case, conv, pending,
+                                         failed="the conversation wasn't compacted")
+        if self.case is not case or self._compact_pending is not pending:
+            raise UserError("The conversation changed while its earlier part was being kept; compact again.")
+        self._compacted(self._compaction_ready(summary), backup)     # and not changed meanwhile, nor busy
+
+    def _compaction_ready(self, summary: str) -> str:
         pending = self._compact_pending
         if self.busy:
             raise UserError("Wait for the AI to finish first.")
@@ -4617,14 +4641,26 @@ class Engine:
         summary = summary.strip()
         if not summary:
             raise UserError("The summary is empty.")
-        end = pending["end"]
-        before = self.context_view()["total_tokens"]
-        n = 1 + max((int(m.group(1)) for f in self.case.dir.glob("context-before-compact-*.json")
+        return summary
+
+    @staticmethod
+    def _keep_before_compaction(case: Case, conv: list, pending: dict, given_up: threading.Event) -> str:
+        """The conversation as it was, written into the case folder before it is compacted; the file's name (no
+        engine state: run on a thread of its own by apply_compaction)."""
+        n = 1 + max((int(m.group(1)) for f in case.dir.glob("context-before-compact-*.json")
                      if (m := re.search(r"-(\d+)\.json$", f.name))), default=0)
         backup = f"context-before-compact-{n}.json"
-        config_mod.write_atomic(self.case.dir / backup, utf8(json.dumps(
-            {"ts": time.time(), "model": pending["model"], "replaced_messages": end + 1, "conv": self.conv},
-            ensure_ascii=False)))
+        raw = utf8(json.dumps({"ts": time.time(), "model": pending["model"], "replaced_messages": pending["end"] + 1,
+                               "conv": conv}, ensure_ascii=False))
+        if given_up.is_set():            # nobody waits for it any more: nothing written
+            raise UserError("The conversation wasn't compacted.")
+        config_mod.write_atomic(case.dir / backup, raw)
+        return backup
+
+    def _compacted(self, summary: str, backup: str) -> None:
+        pending = self._compact_pending
+        end = pending["end"]
+        before = self.context_view()["total_tokens"]
         head = prompts.COMPACT_HEADER.format(model=pending["model"], when=f"{datetime.now():%Y-%m-%d %H:%M}")
         # the summary retells what hosts and pages said, under the app's own header: none of it
         # may carry the app's marker
@@ -4651,16 +4687,37 @@ class Engine:
         return rec if self._conv_sha(self.conv[:1]) == rec["sha"] else None
 
     def compact_undo(self) -> None:
-        """Put back the exchanges the latest compaction replaced; what came after it stays."""
+        """Put back the exchanges the latest compaction replaced; what came after it stays. Its
+        backup read here (undo_compaction: off the event loop)."""
+        rec = self._undo_ready()
+        self._uncompacted(rec, self._read_compaction(self.case, rec, threading.Event()))
+
+    async def undo_compaction(self) -> None:
+        """compact_undo(), the backup read off the event loop (_case_action)."""
+        rec, case = self._undo_ready(), self.case
+        old = await self._case_action(self._read_compaction, case, rec, failed="the compaction wasn't undone")
+        if self.case is not case or self._undoable_compaction() is not rec or self.busy:
+            raise UserError("The conversation changed while the compaction's backup was being read; try again.")
+        self._uncompacted(rec, old)
+
+    def _undo_ready(self) -> dict:
         if self.busy:
             raise UserError("Wait for the AI to finish first.")
         rec = self._undoable_compaction()
         if not rec:
             raise UserError("There is no compaction to undo (or its summary was removed or compacted again).")
+        return rec
+
+    @staticmethod
+    def _read_compaction(case: Case, rec: dict, given_up: threading.Event) -> list:
+        """The conversation a compaction replaced, from its backup (no engine state: read on a thread of its
+        own by undo_compaction)."""
         try:
-            old = json.loads((self.case.dir / rec["file"]).read_text(encoding="utf-8"))["conv"]
+            return json.loads((case.dir / rec["file"]).read_text(encoding="utf-8"))["conv"]
         except (OSError, ValueError, KeyError) as e:
             raise UserError(f"Could not read {rec['file']}: {e}") from e
+
+    def _uncompacted(self, rec: dict, old: list) -> None:
         self.conv = old[:rec["replaced"]] + self.conv[2:]
         self.compactions.pop()
         self._req_conv_len = 0
@@ -4690,8 +4747,10 @@ class Engine:
         return {"case": case.to_dict(), **found}
 
     async def read_transcript(self, sid: str, upto: int | None = None) -> str:
-        """transcript_text(), read off the event loop (_case_read)."""
-        return await self._case_read(self._transcript_of, self._need_case().transcript_file(sid), upto)
+        """transcript_text(), read off the event loop (_case_read), which file it is included (transcript_file
+        looks in the folder)."""
+        case = self._need_case()
+        return await self._case_read(lambda: self._transcript_of(case.transcript_file(sid), upto))
 
     def timeline(self) -> dict:
         case = self._need_case()
@@ -5501,6 +5560,8 @@ class Engine:
                          + fence(defang(str(s.get("text", "")))))
         content = "\n\n".join(parts)
 
+        for name, data_url in saved_images:      # known by content, for the request log (_image_name), unread
+            self._img_names.setdefault(hashlib.sha256(base64.b64decode(data_url.split(",", 1)[1])).hexdigest(), name)
         if saved_images:
             user_content: list[dict] = [{"type": "text", "text": content or "(photo attached)"}]
             for _, data_url in saved_images:
@@ -6311,8 +6372,12 @@ class Engine:
         except (IndexError, ValueError):
             return "image"
         if digest not in self._img_names and self.case:
-            for f in self.case.dir.glob("img-*"):
-                self._img_names.setdefault(hashlib.sha256(f.read_bytes()).hexdigest(), f.name)
+            # the case's photos, read for PERSIST_WAIT_SECONDS at most: this is on the event loop, as a request is
+            # logged, and a case folder on a share that has gone held it up for good (until Dec 2026)
+            folder = self.case.dir
+            found = within(lambda: _photos_in(folder), PERSIST_WAIT_SECONDS, {})
+            for sha, file in found.items():
+                self._img_names.setdefault(sha, file)
         return self._img_names.get(digest, "image")
 
     def scrub_messages(self, messages: list[dict]) -> list[dict]:
@@ -6448,10 +6513,13 @@ class Engine:
         for e in self.chat:
             if e.get("kind") == "user" and name in (e.get("images") or []):
                 e.setdefault("image_notes", {})[name] = desc
+        # kept in the case folder, off the event loop and for CASE_ACTION_SECONDS at most (a folder on a share
+        # that has gone held the window up here until Dec 2026): not kept, it is described again when asked
+        raw, where = json.dumps(self._img_desc, indent=1).encode("utf-8"), self.case.dir / "image-descriptions.json"
         try:
-            config_mod.write_atomic(self.case.dir / "image-descriptions.json",
-                                    json.dumps(self._img_desc, indent=1).encode("utf-8"))
-        except OSError:
+            await on_own_thread(config_mod.write_atomic, where, raw, seconds=CASE_ACTION_SECONDS,
+                                name="datoolkit-image-descriptions")
+        except (OSError, TimedOut):
             pass
         self.log("image_described", file=name, model=hmodel, chars=len(desc["text"]))
         return desc
@@ -6642,7 +6710,10 @@ class Engine:
                                       purpose.replace("_", " "), case)
         path = case.dir / filename
         try:
-            config_mod.write_atomic(path, utf8(text + "\n"))
+            # off the event loop, given CASE_ACTION_SECONDS: a case folder on a share that has gone held the
+            # window up here (until Dec 2026)
+            await self._case_action(lambda given_up: None if given_up.is_set() else config_mod.write_atomic(
+                path, utf8(text + "\n")), failed=f"{filename} wasn't saved")
             case.log(purpose, path=str(path), text=text, **marks)
         except OSError as e:          # the case was deleted while the AI wrote
             raise UserError(f"Could not save {filename} in {case.name}: {e}") from e
