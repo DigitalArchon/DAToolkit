@@ -2517,3 +2517,12 @@ test("a failed request's toast says \"failed\" once, whichever way the engine wo
   assert.deepEqual(said, ["AI request failed: Error code: 401 - Incorrect API key provided",
     "AI request failed: got an empty reply: m sent no message and queued nothing", "AI request not sent: The key is held back."]);
 });
+
+test("Settings → General says which DA Toolkit this is, for a bug report", async () => {
+  const app = await page("a");
+  app.call("openSettings", "general");
+  await app.clock.tick(50);
+  const shown = app.$("#app-version");
+  assert.ok(shown, "the version is shown");
+  assert.match(shown.textContent, /^DA Toolkit \d+\.\d+\.\d+\S*$/);
+});

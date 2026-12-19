@@ -18,7 +18,7 @@ from pathlib import Path
 
 import uvicorn
 
-from . import config, coredumps, disk, hostenv, recentguard
+from . import __version__, config, coredumps, disk, hostenv, recentguard
 from .engine import Engine
 from .hostenv import put_back, set_for_self
 from .server.app import Launches, create_app, runtime_dir
@@ -430,6 +430,7 @@ def main(argv: list[str] | None = None) -> None:
     coredumps.no_core_dumps()          # it will hold keys and passwords: none of it to a core file
     hostenv.browsers_get_the_original_environment()     # the window's links too (pywebview's webbrowser.open)
     ap = argparse.ArgumentParser(prog="datoolkit", description="Gated AI diagnostic console")
+    ap.add_argument("--version", action="version", version=f"DA Toolkit {__version__}")
     mode = ap.add_mutually_exclusive_group()
     mode.add_argument("--browser", action="store_true",
                       help="open in the default web browser instead of the app window")

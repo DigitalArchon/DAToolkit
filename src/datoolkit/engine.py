@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Callable
 from urllib.parse import unquote_plus, urlparse
 
+from . import __version__
 from . import config as config_mod
 from . import creds, recipes, search, tools_cache
 from .offloop import TimedOut, on_own_thread
@@ -641,6 +642,7 @@ class Engine:
             "keyring_error": creds.backend_error(wait=False),     # not behind a call under way (creds.py)
             "keyring_locked": creds.found_locked(),
             "ui_notice": self.ui_notice,
+            "version": __version__,
             "config": self._config_view(),
             "active_tier": self.active_tier(),
             "attestation": self.attestation,
@@ -2795,7 +2797,7 @@ class Engine:
         if saved is None and case.client and case.history and self.conv:
             # saved before cases kept them: looked up again, with its first message, on the next turn
             self._similar_for = next((e.get("text", "") for e in self.chat if e.get("kind") == "user" and e.get("text")), "")
-        self.log("case_resumed", messages=len(self.chat), queue=len(self.queue.items))
+        self.log("case_resumed", messages=len(self.chat), queue=len(self.queue.items), version=__version__)
         lost, kept = read["lost"], read["kept"]
         if lost:
             self.log("state_restored_from_backup", error=lost, kept=kept)

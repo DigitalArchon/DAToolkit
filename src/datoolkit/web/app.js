@@ -4888,6 +4888,8 @@ function openSettings(tab = "providers") {
       testOut,
       h("div", { class: "muted small" }, "Shortcuts: Alt+1…9 or Ctrl+Shift+1…9 switch session tabs (inside a terminal Alt+digit goes to the program, so use Ctrl+Shift+digit there) · Ctrl+Shift+Enter runs the next pending read-only command · Ctrl+Shift+K focuses the chat · Ctrl+Shift+C/V copy/paste in the terminal."),
       h("div", { class: "muted small" }, `Case logs are stored under ${S.state.case ? S.state.case.dir.replace(/\/[^/]+$/, "") : "~/.local/share/datoolkit/cases"}.`),
+      // which DA Toolkit this is, for a bug report (also datoolkit --version, and each case's audit log)
+      h("div", { class: "muted small", id: "app-version" }, `DA Toolkit ${S.state.version || ""}`),
       h("div", { class: "row" }, h("span", { class: "spacer" }), h("button", { class: "primary", onclick: () => guarded(async () => {
         await api("POST", "/api/settings", { ...Object.fromEntries(Object.entries(f).map(([k, el]) => [k, Number(el.value)])),
           ...Object.fromEntries(Object.entries(search).map(([k, el]) => [k, el.value])), ui_mode: uiMode.value });

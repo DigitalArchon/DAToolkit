@@ -29,7 +29,10 @@ install. To always use the browser, set **Settings → General → Open DA Toolk
 from the next start); from a terminal, `datoolkit --browser` or `--window` overrides that for one
 run, and `--no-open` runs it for the browser and just prints the local URL (with `--window` it is
 refused, saying which to leave out). `--port 48500` has the app listen on a port you choose
-instead of a free one picked at each start; it is on 127.0.0.1 either way. The browser is
+instead of a free one picked at each start; it is on 127.0.0.1 either way. `datoolkit --version`
+prints which DA Toolkit this is, as the bottom of **Settings → General** shows it, and each case's
+audit log records the version that started it and each that opened it: say it in a bug report.
+The browser is
 opened on a one-time code, not
 the app's token, since what a browser is opened with is on its command line for every user of
 the computer to read: the page exchanges the code once, within two minutes, for the token, and

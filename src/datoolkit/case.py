@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
+from . import __version__
 from .config import data_dir, private_dir, write_atomic
 from .offloop import InOrder, LatestWriter
 
@@ -125,7 +126,9 @@ class Case:
         d = private_dir(base / case_id)
         case = cls(name=name, sensitivity=sensitivity, notes=notes, id=case_id, dir=d,
                    started=now.isoformat(timespec="seconds"), client=client, history=bool(history), messages=0)
-        case.log("case_started", name=name, sensitivity=sensitivity, notes=notes, client=client, history=bool(history))
+        # with the version that started it (and case_resumed with each that opens it), for a bug report
+        case.log("case_started", name=name, sensitivity=sensitivity, notes=notes, client=client, history=bool(history),
+                 version=__version__)
         case.write_meta()
         return case
 

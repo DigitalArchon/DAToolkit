@@ -626,3 +626,21 @@ def test_a_failed_start_is_told_to_the_desktop_only_where_nobody_reads_stderr(mo
         raise FileNotFoundError("gdbus")
     monkeypatch.setattr(app_mod.subprocess, "Popen", no_gdbus)
     app_mod.tell_desktop("x")                         # nothing to send it with: stderr has it
+
+
+def test_the_version_is_on_the_command_line_in_the_page_and_in_each_cases_log(capsys, tmp_path):
+    """Nothing said which DA Toolkit was running: a bug report couldn't say either."""
+    import json
+
+    from datoolkit import __version__, app as app_mod
+    from datoolkit.case import Case
+    from datoolkit.config import Config
+    from datoolkit.engine import Engine
+
+    with pytest.raises(SystemExit) as ended:
+        app_mod.main(["--version"])
+    assert ended.value.code == 0 and capsys.readouterr().out.strip() == f"DA Toolkit {__version__}"
+    assert Engine(Config(), lambda e: None, tmp_path / "rt").snapshot()["version"] == __version__
+    c = Case.create("job", "open", root=tmp_path / "cases")
+    first = json.loads((c.dir / "events.jsonl").read_text().splitlines()[0])
+    assert (first["event"], first["version"]) == ("case_started", __version__)
