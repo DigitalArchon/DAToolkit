@@ -31,6 +31,36 @@ LOG_WAIT_SECONDS = 1.0
 _writes_made = threading.Lock()         # Case.writes, made once per case
 # Case.state_writer: one writer to each case folder, whichever Case object stands for it
 _state_writers: dict[str, LatestWriter] = {}
+# The shapes a case's files are in: case.json's "format", state.json's "version". A case whose file
+# has a higher number was saved by a newer DA Toolkit and isn't opened, edited or moved to another
+# client here (FromNewer): each rewrites the file with what this version knows, and until Dec 2026
+# what only the newer one kept was lost that way. case.json without one is format 1, state.json
+# without one is read as version 2 is. Raise them whenever what is saved changes shape:
+# tests/test_file_formats.py fails until they are.
+CASE_FORMAT = 1
+STATE_FORMAT = 2
+# what a technician is told of such a case
+FROM_NEWER = ("This case was saved by a newer DA Toolkit, which keeps more in it than this one knows about: open it "
+              "there. Opened here, its next save would lose what only the newer one keeps.")
+
+
+class FromNewer(ValueError):
+    """A case file was saved by a newer DA Toolkit (its format number is higher than this one
+    writes): it is not written here."""
+
+    def __init__(self, message: str = FROM_NEWER):
+        super().__init__(message)
+
+
+def _check_format(value, current: int, name: str) -> None:
+    """Raise FromNewer when a file's format number says a newer DA Toolkit wrote it; a missing
+    one is today's (or older)."""
+    if value is None:
+        return
+    if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+        raise ValueError(f"{name}'s format ({value!r}) isn't one DA Toolkit has written")
+    if value > current:
+        raise FromNewer()
 
 
 class CaseInUse(Exception):
@@ -99,9 +129,11 @@ class Case:
 
     @classmethod
     def load(cls, case_id: str, root: Path | None = None) -> "Case":
-        """Reopen a case directory written by create()."""
+        """Reopen a case directory written by create(). Raises FromNewer for a case a newer DA
+        Toolkit saved (its case.json's format)."""
         d = _case_dir(case_id, root)
         meta = _read_meta(d)
+        _check_format(meta.get("format"), CASE_FORMAT, "case.json")
         return cls(name=meta["name"], sensitivity=meta["sensitivity"], notes=meta.get("notes", ""),
                    id=case_id, dir=d, started=meta.get("started", ""), client=meta.get("client", ""),
                    history=bool(meta.get("history", False)), messages=_count(meta.get("messages")))
@@ -229,7 +261,7 @@ class Case:
         self.write_meta()
 
     def write_meta(self) -> None:
-        _write_json(self.dir / "case.json", {"name": self.name, "sensitivity": self.sensitivity,
+        _write_json(self.dir / "case.json", {"format": CASE_FORMAT, "name": self.name, "sensitivity": self.sensitivity,
                                              "notes": self.notes, "started": self.started,
                                              "client": self.client, "history": self.history,
                                              **({} if self.messages is None else {"messages": self.messages})})
@@ -248,7 +280,7 @@ class Case:
                     compactions: list[dict] | None = None, last_usage: dict | None = None,
                     similar: list[dict] | None = None) -> bytes:
         """state.json's bytes for what is in memory now (save_state: made where that is, the event loop)."""
-        return _json_bytes({"version": 2, "conv": conv, "chat": chat, "queue": queue, "hypotheses": hypotheses or [],
+        return _json_bytes({"version": STATE_FORMAT, "conv": conv, "chat": chat, "queue": queue, "hypotheses": hypotheses or [],
                             "compactions": compactions or [], "last_usage": last_usage, "similar": similar or []})
 
     def write_state(self, raw: bytes, messages: int) -> None:
@@ -501,9 +533,12 @@ def _keep_previous(path: Path) -> None:
 
 
 def _read_state(path: Path) -> dict:
+    """A state.json (or its backup). Raises FromNewer for one a newer DA Toolkit saved, ValueError
+    for one that isn't a case's state."""
     data = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(data, dict):
         raise ValueError(f"{path.name} doesn't hold a case's state")
+    _check_format(data.get("version"), STATE_FORMAT, path.name)
     return data
 
 
@@ -663,7 +698,7 @@ def _meta_from_log(d: Path) -> dict | None:
     if not isinstance(first, dict) or first.get("event") != "case_started":
         return None
     started = datetime.fromtimestamp(first["ts"]).isoformat(timespec="seconds") if isinstance(first.get("ts"), (int, float)) else ""
-    meta = {"name": d.name, "notes": "", "started": started, "client": "", "history": False}
+    meta = {"format": CASE_FORMAT, "name": d.name, "notes": "", "started": started, "client": "", "history": False}
     strictest = len(SENSITIVITIES) - 1
     level = 0
     for line in lines:

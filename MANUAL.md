@@ -1583,6 +1583,13 @@ is set aside under a name that says so, and never overwritten:
   `state.json.damaged-<time>`.
 - `rdp_pins.json.unreadable-<date>-<time>`: see RDP, the pin file.
 
+`config.toml`, a case's `case.json` and its `state.json` each say which shape they are in (a
+format number). One saved by a newer DA Toolkit is never saved over by an older one: the older
+one opens no such case, saying it was saved by a newer DA Toolkit, and reads such a
+`config.toml` as far as it knows its settings, with a banner saying that changes made to them
+aren't kept. Going back to an older version after trying a newer one loses nothing either kept
+(versions released before December 2026 don't check, and do save over them).
+
 The lock files (`instance.lock` and `.config.toml.lock` beside the config, `.lock` in a case
 folder, `datoolkit-guacd.lock` and `datoolkit-guacd.turn.lock` in the runtime directory) are
 how two running DA Toolkits keep out of each other's way (see [First run](#first-run)). They

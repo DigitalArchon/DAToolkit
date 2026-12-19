@@ -446,6 +446,10 @@ def main(argv: list[str] | None = None) -> None:
     token = secrets.token_urlsafe(32)
     port = args.port or _free_port()
     cfg, notice = config.load_or_set_aside()
+    if cfg.newer_format is not None:
+        # said once, as the app starts: every setting changed here would otherwise seem kept
+        notice = (f"{notice} Your settings were saved by a newer DA Toolkit. This one uses what it knows of them "
+                  "and doesn't save over them, so changes made to them here aren't kept.").strip()
     if notice:
         print(notice, file=sys.stderr)
     second = other_instance()

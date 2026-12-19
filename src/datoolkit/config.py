@@ -29,6 +29,13 @@ NANOGPT_BASE_URL = "https://nano-gpt.com/api/v1"
 # while the file's address is that one less its password, so a password goes to no address but
 # the one it was typed for, whatever the file is edited to. (DA Assistant's config.py, 729a415.)
 ADDRESS_SECRET = "base_url_with_password"
+# The shape config.toml is in, written at its top as format_version. A file with a higher number was
+# saved by a newer DA Toolkit: it is read as far as this one knows its settings and never saved over
+# (FromNewer), as what only the newer one keeps would be lost by the first save here (until Dec 2026
+# every save wrote only the settings this version knew). A file without one is format 1, the shape
+# of every file before then. Raise it whenever what is saved changes shape: tests/test_file_formats.py
+# fails until it is.
+CONFIG_FORMAT = 1
 
 
 def config_dir() -> Path:
@@ -282,6 +289,9 @@ class Config:
         # (read from it, or stored there by this DA Toolkit): written without the password whether
         # or not the keyring answers when the file is saved (_without_passwords)
         self.kept_addresses: dict[str, str] = {}
+        # the format_version of the file read, when it is higher than CONFIG_FORMAT: a newer DA
+        # Toolkit's settings, never saved over here (save raises FromNewer)
+        self.newer_format: int | None = None
 
     def provider(self, name: str) -> Provider | None:
         return next((p for p in self.providers if p.name == name), None)
@@ -321,6 +331,11 @@ def from_dict(data: dict) -> Config:
 class ChangedElsewhere(Exception):
     """config.toml is no longer what this DA Toolkit last read or wrote: another one that is
     running has saved settings since. Nothing was written."""
+
+
+class FromNewer(ChangedElsewhere):
+    """config.toml was saved by a newer DA Toolkit (Config.newer_format): this one doesn't save over
+    it. Nothing was written."""
 
 
 class SavingElsewhere(ChangedElsewhere):
@@ -413,7 +428,13 @@ def load(path: Path | None = None) -> Config:
         # and the app started without a word, its providers and hosts gone; load_or_set_aside
         # now keeps it and says so.
         raise ValueError("it is empty, though DA Toolkit has been used on this computer")
-    cfg = from_dict(tomllib.loads(raw.decode("utf-8")))
+    data = tomllib.loads(raw.decode("utf-8"))
+    fmt = data.get("format_version", 1)
+    if not isinstance(fmt, int) or isinstance(fmt, bool) or fmt < 1:
+        raise ValueError(f"its format_version ({fmt!r}) isn't a format DA Toolkit has written")
+    cfg = from_dict(data)
+    if fmt > CONFIG_FORMAT:
+        cfg.newer_format = fmt
     cfg._on_disk[str(path)] = _digest(raw)
     moved = _with_passwords(cfg)
     if settle_key_origins(cfg) or moved:
@@ -518,11 +539,16 @@ def save(cfg: Config, path: Path | None = None) -> None:
     as: then another DA Toolkit that is running has saved since, this one's settings are older
     than the file's, and writing them would undo that one's (a host saved there was gone when a
     pane was dragged here). ChangedElsewhere is raised and nothing is written. A Config that
-    was never read from `path` (a first save to it) is written as before."""
+    was never read from `path` (a first save to it) is written as before. Nor is one read from a
+    newer DA Toolkit's file written (FromNewer, a ChangedElsewhere)."""
     path = path or config_dir() / "config.toml"
+    if cfg.newer_format is not None:
+        raise FromNewer(f"{path.name} was saved by a newer DA Toolkit (format {cfg.newer_format}; this one writes "
+                        f"format {CONFIG_FORMAT})")
     private_dir(path.parent)
     settle_key_origins(cfg)         # a provider or host made in code: its key is for its address as saved
-    data = tomli_w.dumps(_without_passwords(cfg.to_dict(), cfg.kept_addresses)).encode("utf-8")
+    data = tomli_w.dumps({"format_version": CONFIG_FORMAT,
+                          **_without_passwords(cfg.to_dict(), cfg.kept_addresses)}).encode("utf-8")
     key = str(path)
     with _one_writer(path):
         if key in cfg._on_disk and _digest(_on_disk(path)) != cfg._on_disk[key]:

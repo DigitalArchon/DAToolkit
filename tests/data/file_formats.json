@@ -1,0 +1,14 @@
+{
+ "config.toml": {
+  "format": 1,
+  "fingerprint": "9f63af0721536f921c69b3a230952be069f1987ffd24da8cc2e2a5984f18507b"
+ },
+ "case.json": {
+  "format": 1,
+  "fingerprint": "b8163f74dc683b37d21900f4eb069bd4d74945b75303cb05c1e48a557b005ed5"
+ },
+ "state.json": {
+  "format": 2,
+  "fingerprint": "8f491788bf53a1120f8c69fb2e0eb90fc5caed8126bb628d5ee31d0c64e40b31"
+ }
+}

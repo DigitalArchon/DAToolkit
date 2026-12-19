@@ -29,7 +29,7 @@ from . import config as config_mod
 from . import creds, recipes, search, tools_cache
 from .offloop import TimedOut, on_own_thread
 from . import export as export_mod
-from .case import LOG_WAIT_SECONDS, SENSITIVITIES, Case, _slug, clean_text, fence, utf8
+from .case import FROM_NEWER, LOG_WAIT_SECONDS, SENSITIVITIES, Case, FromNewer, _slug, clean_text, fence, utf8
 from .config import Config, Host, Provider, data_dir, private_dir
 from .llm import prompts
 from .llm.client import SENSITIVITY_TIERS, LLMClient, detect_tier, is_private_mode
@@ -829,10 +829,16 @@ class Engine:
     # said as SETTINGS_ELSEWHERE, a restart asked for when trying again was all it took)
     SETTINGS_BEING_SAVED = ("Another DA Toolkit is saving the same settings right now, so this change wasn't saved. "
                             "Try it again in a moment.")
+    # config.toml saved by a newer DA Toolkit (config.FromNewer): used as far as this one knows it, never saved over
+    SETTINGS_NEWER = ("These settings were saved by a newer DA Toolkit. This one uses what it knows of them but "
+                      "doesn't save over them, which would lose what only the newer one keeps: nothing was saved. "
+                      "Change them in the newer DA Toolkit.")
 
     def _settings_ours(self) -> None:
         """Before a change to the settings: UserError when another DA Toolkit has saved its own
         since this one read them, with nothing changed here, in memory or in the keyring."""
+        if self.cfg.newer_format is not None:
+            raise UserError(self.SETTINGS_NEWER)
         if config_mod.changed_elsewhere(self.cfg):
             raise UserError(self.SETTINGS_ELSEWHERE)
 
@@ -845,6 +851,7 @@ class Engine:
             if quiet:
                 return False
             raise UserError(self.SETTINGS_BEING_SAVED if isinstance(e, config_mod.SavingElsewhere)
+                            else self.SETTINGS_NEWER if isinstance(e, config_mod.FromNewer)
                             else self.SETTINGS_ELSEWHERE) from None
         return True
 
@@ -1576,6 +1583,8 @@ class Engine:
             # the choice of model is this session's work, not a setting to refuse: it holds here
             self._unsaved_said = True
             self.emit("toast", level="warn", text=(
+                "The settings were saved by a newer DA Toolkit, so the model chosen here is used until this one "
+                "is closed but not remembered." if self.cfg.newer_format is not None else
                 "Settings were changed by another DA Toolkit that is running, so the model chosen here is used "
                 "until this one is closed but not remembered. Close this one and start it again to pick them up."))
         self.log("model_selected", provider=provider_name, model=model, tier=self.active_tier())
@@ -2400,6 +2409,10 @@ class Engine:
                 raise UserError(self.LINGERING.format(name=c["name"]) + " Nothing was changed.")
             try:
                 out.append(self.case if self.case and c["id"] == self.case.id else Case.load(c["id"]))
+            except FromNewer:
+                # its case.json, rewritten with the new client, would lose what only the newer one keeps
+                raise UserError(f"The case {c['name']} was saved by a newer DA Toolkit: change its client there. "
+                                "Nothing was changed.") from None
             except (OSError, ValueError):
                 continue
         return out
@@ -2511,6 +2524,8 @@ class Engine:
                 if state is None and case.has_backup():
                     raise ValueError("state.json is missing")
                 state, conv, chat, queue, hypotheses, compactions = restore(state or {})
+            except FromNewer:
+                raise                    # not unreadable: a newer DA Toolkit's, which no backup stands in for
             except unreadable as e:
                 backup = case.load_backup()
                 if backup is None:
@@ -2521,6 +2536,11 @@ class Engine:
             saved = state.get("similar")
             similar = (search.reload_hits(saved or [], case.client, case.sensitivity)
                        if case.client and case.history else [])
+        except FromNewer:
+            if self.case and self.case.id == case.id:
+                self.case.take_lock_from(case)       # still the open case, as it was
+            case.unlock()
+            raise UserError(f"Could not open case {case_id}: {FROM_NEWER}") from None
         except unreadable as e:
             if self.case and self.case.id == case.id:
                 self.case.take_lock_from(case)       # still the open case, as it was
@@ -3773,6 +3793,8 @@ class Engine:
         if case is None and case_id:
             try:
                 case = Case.load(case_id)
+            except FromNewer:            # what a newer DA Toolkit has made of it isn't known here: the strictest
+                return {"case": case_id, "case_name": "", "client": str(data.get("client") or ""), "sensitivity": None}
             except (OSError, ValueError, KeyError, TypeError):
                 case = None
         if case is not None:
