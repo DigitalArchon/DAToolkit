@@ -1,0 +1,62 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+# Actions are pinned by commit (the same as SealedLore's for the same actions), and
+# the job may only read the repository: a pull request's tests run here.
+permissions: {}
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    # A test stuck waiting on something would otherwise hold the runner for six
+    # hours; the suite takes about three minutes.
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        # 3.11, the oldest pyproject.toml allows; 3.12, the AppImage's
+        python: ["3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      # The frontend's tests (tests/js, run by tests/test_frontend.py) need Node 22.8
+      # or newer for --test-isolation.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      # The page's sanitiser is tested with the real DOMPurify in jsdom
+      # (tests/js/sanitize.test.cjs), which isn't one of this repository's
+      # packages: installed outside the checkout, its install scripts not run.
+      # DAT_NEED_JSDOM makes a jsdom that can't be loaded a failure, not a skip.
+      - name: jsdom
+        run: |
+          npm install --prefix "$RUNNER_TEMP/jsdom" --ignore-scripts --no-audit --no-fund jsdom@31.0.1
+          echo "NODE_PATH=$RUNNER_TEMP/jsdom/node_modules" >> "$GITHUB_ENV"
+
+      # With whatever versions pip resolves today: an upstream release that breaks
+      # something shows here first. (packaging/test-locked.sh runs the suite on the
+      # AppImage's locked packages before a release.)
+      - name: Tests
+        env:
+          DAT_NEED_JSDOM: "1"
+        run: python -m pytest -q -p no:cacheprovider
