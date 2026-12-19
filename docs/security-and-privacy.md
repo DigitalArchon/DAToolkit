@@ -3,7 +3,7 @@
 This is how DA Toolkit handles your security and your clients' privacy: what leaves this
 computer and where it goes, what stays, how keys and passwords are kept, what each kind of AI
 model can see, and what DA Toolkit can't protect you from. It describes DA Toolkit as of
-version 0.1.0b34 (December 2026). For how to use each feature, see the [manual](../MANUAL.md);
+version 1.0.0rc1 (December 2026). For how to use each feature, see the [manual](../MANUAL.md);
 the sections named below are the manual's.
 
 ## In short
@@ -481,7 +481,9 @@ Confidential cases. What DA Toolkit checks:
   reply** on, the receipt's session is looked up on `api.redpill.ai` (see
   [RedPill](#redpill-only-if-you-ask-apiredpillai)), believed only if its record is exactly the
   one the signed receipt names and the reply was served within the session, and shown beside
-  the mark ("✔ verified · run by Phala"). That name is RedPill's word: DA Toolkit doesn't check
+  the mark ("✔ verified · run by Phala"); the mark's tooltip adds what the record says of the
+  machine's GPUs: that none (nor any NVSwitch) is outside its attestation, that one is, or
+  nothing either way. That name and that claim are RedPill's word: DA Toolkit doesn't check
   the machine it names, and a record that can't be read names nobody. The mark never changes.
 
 What attestation doesn't prove: which software the enclave runs (its measurements aren't
@@ -640,10 +642,15 @@ printed for opening by hand carries the token after a `#`, which the browser nev
 it like a password, since it grants terminal access. A page whose token the app refuses (the
 app was started again since) says so and shows nothing else.
 
-Two DA Toolkits can run at once, a case each. A case is open in one of them at a time, and
-neither saves its settings over the other's newer ones: the one that is behind is refused,
-with a message, and changes nothing in the file or the keyring. A `config.toml` edited by hand
-while the app runs is likewise not overwritten.
+Two DA Toolkits can run at once, a case each. A case is open in one of them at a time: one
+left while its last save is still waiting for its folder stays held by the DA Toolkit that left
+it until that save is on the disk, so the other can't open it and then have its own changes
+undone. Neither saves its settings over the other's newer ones: the one that is behind is
+refused, with a message, and changes nothing in the file or the keyring. A `config.toml` edited
+by hand while the app runs is likewise not overwritten. `config.toml`, each case's `case.json`
+and its `state.json` say which format they are in, and an older DA Toolkit never saves over a
+newer one's: it opens no such case, and uses such settings as far as it knows them without
+saving them.
 
 ### The phone companion
 

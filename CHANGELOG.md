@@ -5,7 +5,9 @@ with it on [GitHub](https://github.com/DigitalArchon/DAToolkit/releases), where 
 AppImage's SHA-256 are; every AppImage can be rebuilt from its tag, byte for byte
 ([packaging/README.md](packaging/README.md)).
 
-## Unreleased
+## 1.0.0rc1 (19 December 2026)
+
+The first release candidate for DA Toolkit 1.0: DA Toolkit is no longer beta software. This release keeps a case's last change when its folder is slow to answer, so another DA Toolkit can't undo it either; an older DA Toolkit no longer saves over what a newer one saved; whatever of a case's folder DA Toolkit waits on now has a limit; and the libraries it ships are brought up to date, urllib3's security fixes among them. Please report anything that doesn't work as it should before 1.0.
 
 ### Your cases and settings are safer
 
@@ -17,12 +19,23 @@ AppImage's SHA-256 are; every AppImage can be rebuilt from its tag, byte for byt
 
 - **A case folder that doesn't answer no longer freezes the window.** Starting, opening, editing or deleting a case, renaming a client across its cases, attaching or describing a photo, reading a command's output or a transcript back, saving, listing, comparing or deleting a baseline, applying or undoing a compaction, saving a write-up, opening a session and saving or reading back the chat box's unsent message were done where the window, the terminals and the phone are served: a cases folder on a network share that had gone froze all of them. Each now has a limit (10 seconds, or one for what a new session looks up), after which you're told the folder didn't answer and nothing was done.
 
+### TEE models
+
+- **What RedPill says of a machine's GPUs is read again.** With **Name the provider behind each TEE reply** on (Settings → Model → TEE models, off by default), a reply's mark names who ran the model, and its tooltip says what RedPill's record says of that machine's GPUs. RedPill renamed that claim (`gpu_attested` became `no_unattested_accelerators`, which counts NVSwitches too), and DA Toolkit, reading only the old name, said nothing about the GPUs of newer records. It now reads the new name first and the old one after, and the tooltip says which of three things the record says: no GPU or NVSwitch on the machine is outside its attestation, one is, or it doesn't say. As before, that is RedPill's word. Contributed by Hang Yin, DA Toolkit's first outside contribution.
+
+### Updates to what it ships
+
+- **urllib3 2.8.1**, which fixes four security advisories (GHSA-rhw4-jf8v-p749, GHSA-8qhf-47q9-4g2j, GHSA-3964-798m-7ccq, GHSA-c576-wqhc-7pm8). It carries the attestation fetches of the end-to-end encrypted models (Tinfoil's verifier and Sigstore's trust root).
+- **certifi 2026.11.20**, the newest bundle of certificate authorities (the AppImage prefers your system's own where it has one).
+- **DOMPurify 3.5.1**, which sanitises the AI's replies in the page (3.4.16 is named by five advisories, none of which reached the page as it uses DOMPurify).
+- **NanoGPT's Private Mode client 0.2.34** is the one DA Toolkit now holds itself to (it was 0.2.32). Neither 0.2.33 nor 0.2.34 changed anything DA Toolkit sends.
+- **A source install takes the sigstore and tuf versions the attestation guard knows**: a fresh `pip install` took sigstore 4.6.0, with which every attestation was refused.
+
 ### Also
 
 - **Which DA Toolkit this is** is shown at the foot of Settings → General, printed by `datoolkit --version`, and written into each case's audit log when the case is started or opened.
-- **DOMPurify 3.5.1**, which sanitises the AI's replies in the page (3.4.16 is named by five advisories, none of which reached the page as it uses DOMPurify).
-- **A source install takes the sigstore and tuf versions the attestation guard knows**: a fresh `pip install` took sigstore 4.6.0, with which every attestation was refused.
 - **The training case's text agrees with its ratings again.** In the disk-full case, the AI said only the rsyslog restart was flagged disruptive and called both fixes recoverable, while DA Toolkit's own rules rate the journal's vacuum disruptive too (it deletes log entries for good). The case now says so.
+- **The README's beta warning is now a note** of what still matters: read every command before you run it, since the risk labels and reviews are aids, not guarantees, and what you share goes to the providers of the case's models, as far as the case's sensitivity allows.
 - The test suite runs on GitHub for every push and pull request, on Python 3.11 and 3.12.
 
 ## 0.1.0b34 (2 December 2026)
