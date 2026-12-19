@@ -126,9 +126,13 @@ the network (for those few wheels).
 ## Releasing
 
 1. Update the version in `pyproject.toml` and `src/datoolkit/__init__.py`, commit, tag.
-2. `packaging/build-appimage.sh check` (reproducible), then `packaging/test-locked.sh` (the
+2. `packaging/build-appimage.sh check` (reproducible), then
+   `DAT_NEED_JSDOM=1 NODE_PATH=<a node_modules that has jsdom> packaging/test-locked.sh` (the
    test suite passes on what was built) and `packaging/test-appimage.sh` (it starts on each
-   distribution).
+   distribution). The page's sanitiser is tested with the real DOMPurify only in jsdom, which is
+   not one of this repository's packages: without it on Node's path those tests skip, and
+   `DAT_NEED_JSDOM=1` makes that a failure, so a release can't leave them out unnoticed. Any
+   jsdom will do (`npm install jsdom` in a folder of its own).
 3. Attach the AppImage and its `.sha256` to the release.
 
 Rebuild and re-release when a pinned dependency has a security fix: the locks don't move by

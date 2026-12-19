@@ -15,6 +15,13 @@ const { WEB } = require("./fakedom.cjs");
 let JSDOM = null;
 try { ({ JSDOM } = require("jsdom")); } catch { /* not installed: skipped */ }
 const skip = JSDOM ? false : "jsdom isn't installed";
+// A release runs them with DAT_NEED_JSDOM=1 (packaging/README.md): then a jsdom missing from Node's path is a
+// failure, not a skip, so the only test of the real DOMPurify can't be left out without a word.
+if (!JSDOM && process.env.DAT_NEED_JSDOM) {
+  test("jsdom is on Node's path, as DAT_NEED_JSDOM asks", () => {
+    assert.fail("DAT_NEED_JSDOM is set but jsdom can't be loaded: set NODE_PATH to a node_modules that has jsdom");
+  });
+}
 const STATES = JSDOM ? JSON.parse(fs.readFileSync(process.env.DAT_STATES, "utf8")) : {};
 
 function load() {

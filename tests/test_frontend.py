@@ -6,7 +6,8 @@ tests too. Skipped where Node isn't installed.
 The stand-in DOM can't run DOMPurify, so the page's Markdown is the real marked's and the
 sanitiser's settings are checked as given. tests/js/sanitize.test.cjs runs the real DOMPurify with
 them in jsdom, which is not one of this repository's packages: those tests skip themselves unless a
-jsdom is on Node's path (NODE_PATH=<a node_modules that has jsdom>).
+jsdom is on Node's path (NODE_PATH=<a node_modules that has jsdom>). With DAT_NEED_JSDOM=1, as a
+release runs them (packaging/README.md), a jsdom that can't be loaded fails instead.
 
 To run them on their own, with the same caps:
 DAT_STATES=<a file of snapshots> node --max-old-space-size=512 --test --test-isolation=none tests/js/"""
