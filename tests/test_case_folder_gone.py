@@ -158,7 +158,7 @@ def _save_baseline(engine, mp, gate):
 
 def _with_a_baseline(engine, mp, gate):
     sid = _baseline_session(engine)
-    mp.setattr(engine, "capture", lambda num: {"text": "line", "source": "transcript"})
+    engine.capture = lambda num: {"text": "line", "source": "transcript"}     # this one baseline's output
     saved = engine.save_baseline(sid)
     del engine.capture
     real = Path.glob

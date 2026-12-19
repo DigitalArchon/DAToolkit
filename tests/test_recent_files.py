@@ -874,6 +874,7 @@ def test_the_name_is_narrowed_no_further_than_it_takes_nor_than_its_least():
         assert entry.chars == recentguard.NAME_CHARS_LEAST
 
 def test_a_pages_file_input_and_pywebviews_dialog_are_fitted_until_they_answer(monkeypatch):
+    pytest.importorskip("gi")           # recentguard reaches GTK through PyGObject
     calls = []
     monkeypatch.setattr(recentguard, "_fitting", lambda: calls.append("fit") or (lambda: calls.append("unfit")))
     made = []

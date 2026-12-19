@@ -23,7 +23,7 @@ def test_no_display_means_no_window(monkeypatch):
 
 
 def test_missing_webkit_says_what_to_install(monkeypatch):
-    import gi
+    gi = pytest.importorskip("gi")      # PyGObject: the system's, which a plain venv (CI's) doesn't see
 
     monkeypatch.setenv("DISPLAY", ":99")
 
@@ -121,6 +121,7 @@ def test_the_window_takes_the_name_of_the_installed_desktop_entry(tmp_path, monk
 
 
 def test_the_window_icon_is_one_gtk_can_load(tmp_path, monkeypatch):
+    pytest.importorskip("gi")           # GTK's own loader decides, and needs PyGObject
     from datoolkit.app import window_icon
     monkeypatch.delenv("APPDIR", raising=False)
     assert window_icon().endswith("icon.svg")
