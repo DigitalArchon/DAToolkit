@@ -201,3 +201,28 @@ async def test_a_case_folder_that_doesnt_answer_doesnt_stop_the_window(stuck, ac
             break
         await asyncio.sleep(0.05)
     assert nothing_used()
+
+
+async def test_a_session_opens_in_a_case_whose_folder_doesnt_answer(env, monkeypatch):  # noqa: F811
+    """Opening a session looked in the case folder for transcripts of ids used before, on the event loop: a
+    folder that didn't answer held the window up for as long, on a hard NFS mount for good."""
+    import os
+
+    engine, _, _ = env
+    engine.new_case("open now", "open")
+    folder = str(engine.case.dir)
+    gate = threading.Event()
+    stuck = lambda path, *a, **k: str(path).startswith(folder)  # noqa: E731
+    monkeypatch.setattr(Path, "exists", _stuck_until(gate, Path.exists, lambda self, *a, **k: stuck(self)))
+    monkeypatch.setattr(os, "listdir", _stuck_until(gate, os.listdir, lambda path=".", *a, **k: stuck(path)))
+    answers = threading.Timer(ANSWERS_AFTER, gate.set)
+    answers.start()
+    try:
+        started = time.monotonic()
+        sid = engine.open_session("local")["id"]
+        took = time.monotonic() - started
+    finally:
+        answers.cancel()
+        gate.set()
+    assert took < ANSWERS_AFTER - 1, f"opening the session waited {took:.1f} s for the folder"
+    engine.close_session(sid)

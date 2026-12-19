@@ -28,7 +28,7 @@ from urllib.parse import unquote_plus, urlparse
 from . import __version__
 from . import config as config_mod
 from . import creds, recipes, search, tools_cache
-from .offloop import TimedOut, on_own_thread
+from .offloop import TimedOut, on_own_thread, within
 from . import export as export_mod
 from .case import FROM_NEWER, LOG_WAIT_SECONDS, SENSITIVITIES, Case, FromNewer, _slug, clean_text, fence, utf8
 from .config import Config, Host, Provider, data_dir, private_dir
@@ -357,6 +357,14 @@ IMAGE_TOKENS = 1500
 def _images_in(m) -> int:
     content = m.get("content") if isinstance(m, dict) else None
     return sum(1 for p in content if isinstance(p, dict) and p.get("type") == "image_url") if isinstance(content, list) else 0
+
+
+def _names_in(folder: Path) -> set[str]:
+    """The names in a folder; none when it can't be read."""
+    try:
+        return set(os.listdir(folder))
+    except OSError:
+        return set()
 
 
 def _local_os() -> str:
@@ -3045,7 +3053,12 @@ class Engine:
         went on into what was typed in the new session."""
         passed = []
         sid = self.sessions.reserve(base)
-        while self.case and self.case.transcript_file(sid).exists():
+        # the case folder's names, looked at once and for PERSIST_WAIT_SECONDS at most: a folder on a share
+        # that has gone held the event loop up for good here (until Dec 2026), and there no transcript can be
+        # written anyway
+        case = self.case
+        names = within(lambda: _names_in(case.dir), PERSIST_WAIT_SECONDS, set()) if case else set()
+        while case and {case.transcript_path(sid).name, case.transcript_file(sid, names).name} & names:
             passed.append(sid)
             sid = self.sessions.reserve(base)
         for taken in passed + [sid]:

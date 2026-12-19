@@ -57,6 +57,28 @@ async def on_own_thread(fn: Callable[..., Any], *args, seconds: float | None = N
         raise TimedOut(f"it didn't finish within {seconds:g} seconds") from None
 
 
+def within(fn: Callable[[], Any], seconds: float, otherwise: Any = None) -> Any:
+    """fn() on a daemon thread of its own, waited for `seconds` at most by a caller that can't await
+    (code the event loop runs synchronously): what it returns or raises, or `otherwise` once that long
+    has gone, the thread let go of and what it brings later dropped."""
+    done = threading.Event()
+    result: dict = {}
+
+    def run() -> None:
+        try:
+            result["value"] = fn()
+        except BaseException as e:  # noqa: BLE001 - handed to the caller, if it still waits
+            result["error"] = e
+        done.set()
+
+    threading.Thread(target=run, name="datoolkit-within", daemon=True).start()
+    if not done.wait(seconds):
+        return otherwise
+    if "error" in result:
+        raise result["error"]
+    return result["value"]
+
+
 class LatestWriter:
     """Writes of one file that is written again and again (a case's state.json after every change),
     done on a daemon thread of their own, one at a time. Of the whole-file writes waiting their

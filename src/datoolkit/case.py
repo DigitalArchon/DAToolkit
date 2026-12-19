@@ -438,10 +438,13 @@ class Case:
         its -2) shared one file, and each one's output read as the other's."""
         return self.dir / f"term-{re.sub(r'[^A-Za-z0-9._-]+', '-', session_id).strip('-') or 'session'}.log"
 
-    def transcript_file(self, session_id: str) -> Path:
-        """The transcript to read: transcript_path, or the cut name a case from before has."""
+    def transcript_file(self, session_id: str, names: set[str] | None = None) -> Path:
+        """The transcript to read: transcript_path, or the cut name a case from before has. `names`: the
+        names in the case folder, read already (the folder isn't looked at then)."""
         path = self.transcript_path(session_id)
         old = self.dir / f"term-{_slug(session_id)}.log"
+        if names is not None:
+            return old if path.name not in names and old.name in names else path
         return old if not path.exists() and old.exists() else path
 
     def to_dict(self) -> dict:
