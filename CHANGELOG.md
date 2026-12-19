@@ -22,6 +22,7 @@ AppImage's SHA-256 are; every AppImage can be rebuilt from its tag, byte for byt
 - **Which DA Toolkit this is** is shown at the foot of Settings → General, printed by `datoolkit --version`, and written into each case's audit log when the case is started or opened.
 - **DOMPurify 3.5.1**, which sanitises the AI's replies in the page (3.4.16 is named by five advisories, none of which reached the page as it uses DOMPurify).
 - **A source install takes the sigstore and tuf versions the attestation guard knows**: a fresh `pip install` took sigstore 4.6.0, with which every attestation was refused.
+- **The training case's text agrees with its ratings again.** In the disk-full case, the AI said only the rsyslog restart was flagged disruptive and called both fixes recoverable, while DA Toolkit's own rules rate the journal's vacuum disruptive too (it deletes log entries for good). The case now says so.
 - The test suite runs on GitHub for every push and pull request, on Python 3.11 and 3.12.
 
 ## 0.1.0b34 (2 December 2026)

@@ -34,13 +34,13 @@ propose = [
 ]
 
 [[turn]]
-say = "Journald holds 6 GB and rsyslogd has a deleted 9 GB file open. Both fixes are recoverable: vacuuming the journal keeps the last 500 MB, and restarting rsyslog releases the deleted file. Note the second one is flagged disruptive because it restarts a service; logging pauses for a second."
+say = "Journald holds 6 GB and rsyslogd has a deleted 9 GB file open. Both fixes are flagged disruptive: vacuuming the journal deletes all but its last 500 MB of entries, which can't be brought back (export them first if they may be needed), and restarting rsyslog releases the deleted file, with logging paused for a second while it restarts."
 hypotheses = [
   { id = "logs", text = "journald has no size cap (6 GB)", confidence = 0.95, status = "supported" },
   { id = "deleted-open", text = "rsyslogd holds a deleted 9 GB file open", confidence = 0.95, status = "supported" },
 ]
 propose = [
-  { command = "sudo journalctl --vacuum-size=500M", purpose = "Trim the journal to 500 MB", risk = "modifying", rollback = "Not reversible; the vacuumed entries are gone. Export first with journalctl -o export > /root/journal.bak if needed." },
+  { command = "sudo journalctl --vacuum-size=500M", purpose = "Trim the journal to 500 MB", risk = "disruptive", rollback = "Not reversible; the vacuumed entries are gone. Export first with journalctl -o export > /root/journal.bak if needed." },
   { command = "sudo systemctl restart rsyslog", purpose = "Release the deleted log file", risk = "disruptive", rollback = "The service restarts itself; no rollback needed." },
   { command = "df -h /", purpose = "Confirm space was freed", risk = "read_only" },
 ]
