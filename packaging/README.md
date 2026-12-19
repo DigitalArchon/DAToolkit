@@ -125,7 +125,10 @@ the network (for those few wheels).
 
 ## Releasing
 
-1. Update the version in `pyproject.toml` and `src/datoolkit/__init__.py`, commit, tag.
+1. Update the version in `pyproject.toml` and `src/datoolkit/__init__.py`. Read
+   `docs/security-and-privacy.md` through for what this release changed, and set the version and
+   month it describes ("as of version …") at its top. Give `CHANGELOG.md`'s Unreleased section
+   the version and date (and keep the release's notes on GitHub the same text). Commit, tag.
 2. `packaging/build-appimage.sh check` (reproducible), then
    `DAT_NEED_JSDOM=1 NODE_PATH=<a node_modules that has jsdom> packaging/test-locked.sh` (the
    test suite passes on what was built) and `packaging/test-appimage.sh` (it starts on each

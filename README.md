@@ -43,7 +43,10 @@ A gated AI diagnostic console for Linux. You describe a problem; the AI proposes
   command), rollbacks and second opinions from a reviewer model before risky changes.
 - **A record of the case**: an audit log, terminal transcripts, a Markdown export and
   AI-written ticket summaries, client updates and runbooks.
-- Secrets live in the OS keyring (GNOME Keyring / KWallet), never in config files.
+- Secrets live in the OS keyring (GNOME Keyring / KWallet), never in config files, with one
+  exception: on a computer with no keyring, a password already written into a provider's
+  address in `config.toml` (by hand, or by an earlier version) stays there. See
+  [security and privacy](docs/security-and-privacy.md).
 - **It never freezes waiting for something.** A keyring that doesn't answer, a network share
   that has gone, a program or a server that never replies: each is given a short limit, Stop
   and Cancel give control back at once, and Quit always ends the app. See
@@ -125,14 +128,16 @@ it grants terminal access.
 
 The [manual](MANUAL.md) covers everything else: the workflow in detail, model tiers and how
 attestation works, SSH/WinRM/RDP and window-session specifics, where files are stored and how untrusted output
-is handled.
+is handled. What changed in each release is in the [changelog](CHANGELOG.md).
 
 ## Roadmap
 
 - Connectors: ConnectWise (push ticket notes and transcripts) and Confluence (pull site
   notes, push runbooks)
-- Newer guacd (1.5+) so guacd itself enforces the pinned RDP certificate; RDP session
-  recording into the case timeline
+- guacd 1.5 or later everywhere, so that guacd itself enforces the pinned RDP certificate:
+  done where DA Toolkit runs upstream's guacd 1.6 container (Ubuntu 26.04, Debian, Arch,
+  CachyOS); Ubuntu 24.04 and Mint 22 still use their own guacd 1.3, which can't
+- RDP session recording into the case timeline
 - IP/hostname pseudonymisation with local reverse mapping
 - Per-client notes library
 
