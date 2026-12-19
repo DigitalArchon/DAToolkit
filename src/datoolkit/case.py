@@ -123,7 +123,10 @@ class Case:
         while (base / case_id).exists():     # the same name in the same second: never another case's folder
             n += 1
             case_id = f"{stem}-{n}"
-        d = private_dir(base / case_id)
+        private_dir(base / case_id)
+        # named as load() names it (_case_dir: the cases folder's real path), so the Case made here and one
+        # loaded later for the same folder share its writer (state_writer), a cases folder linked elsewhere too
+        d = base.resolve() / case_id
         case = cls(name=name, sensitivity=sensitivity, notes=notes, id=case_id, dir=d,
                    started=now.isoformat(timespec="seconds"), client=client, history=bool(history), messages=0)
         # with the version that started it (and case_resumed with each that opens it), for a bug report

@@ -169,3 +169,15 @@ async def test_a_signature_check_ending_while_a_case_left_is_still_being_written
     saved = json.loads((case_a.dir / "state.json").read_text(encoding="utf-8"))
     assert saved["chat"][index]["tee_signature"] == "verified"
     assert saved["hypotheses"][0]["tech_mark"] == "pinned"
+
+
+def test_a_case_made_here_and_loaded_again_share_one_writer_when_the_cases_folder_is_linked(tmp_path):
+    """The case folder linked elsewhere (a share, as on the lab machines): the Case started here and one loaded
+    again for the same folder named it two ways, and had a writer each, so the state written by one could land
+    after a newer one written by the other."""
+    real = tmp_path / "share"
+    real.mkdir()
+    (tmp_path / "cases").symlink_to(real)
+    made = Case.create("job", "open", root=tmp_path / "cases")
+    again = Case.load(made.id, root=tmp_path / "cases")
+    assert made.dir == again.dir and made.state_writer is again.state_writer
