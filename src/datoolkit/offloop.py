@@ -110,21 +110,32 @@ class LatestWriter:
         """`write` (which says its own errors) on the writer's thread; whether it was done within
         `wait` seconds. A whole-file write still waiting its turn, with nothing handed over
         between it and this one, is dropped for this one."""
-        done = threading.Event()
         with self._lock:
             stuck = self._since is not None and time.monotonic() - self._since > wait
-            if self._jobs and self._jobs[-1][2]:
-                self._jobs.pop()[1].set()       # dropped for this newer one, which writes the same file whole
-            self._jobs.append((write, done, True))
-            self._start()
+            done = self._hand(write, True)
         return False if stuck else done.wait(wait)
 
-    def after(self, job: Callable[[], None]) -> None:
-        """`job` (which says its own errors) on the writer's thread, once what was handed over
-        before it is done; never dropped for a newer write."""
+    def queue(self, write: Callable[[], None]) -> threading.Event:
+        """`write`, a whole-file write, handed over as submit() does but not waited for: the Event is
+        set once it is done, or dropped for a newer one. For a caller on the event loop, which waits
+        for it without holding the loop up."""
         with self._lock:
-            self._jobs.append((job, threading.Event(), False))
-            self._start()
+            return self._hand(write, True)
+
+    def _hand(self, job: Callable[[], None], whole: bool) -> threading.Event:
+        """`job` handed over (called with the lock held); its done Event."""
+        done = threading.Event()
+        if whole and self._jobs and self._jobs[-1][2]:
+            self._jobs.pop()[1].set()           # dropped for this newer one, which writes the same file whole
+        self._jobs.append((job, done, whole))
+        self._start()
+        return done
+
+    def after(self, job: Callable[[], None]) -> threading.Event:
+        """`job` (which says its own errors) on the writer's thread, once what was handed over
+        before it is done; never dropped for a newer write. The Event is set once it is done."""
+        with self._lock:
+            return self._hand(job, False)
 
     def when_idle(self, fn: Callable[[], None]) -> bool:
         """`fn()` on the writer's thread once nothing is waiting or under way: after the writes

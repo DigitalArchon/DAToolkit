@@ -732,12 +732,11 @@ def create_app(token: str, make_engine: Callable[[Callable[[dict], None]], Engin
 
     @app.get("/api/draft")
     async def load_draft(case_id: str, e: Engine = Depends(auth)):
-        return await asyncio.to_thread(e.load_draft, case_id)
+        return await e.read_draft(case_id)
 
     @app.post("/api/draft")
     async def save_draft(body: dict, e: Engine = Depends(auth)):
-        await asyncio.to_thread(e.save_draft, str(body.get("case_id") or ""), body.get("text", ""), body.get("images"))
-        return {"ok": True}
+        return {"ok": True, **await e.keep_draft(str(body.get("case_id") or ""), body.get("text", ""), body.get("images"))}
 
     @app.post("/api/send")
     async def send(body: dict, e: Engine = Depends(auth)):

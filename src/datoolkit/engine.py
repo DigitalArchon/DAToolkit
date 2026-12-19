@@ -26,9 +26,10 @@ from typing import Callable
 from urllib.parse import unquote_plus, urlparse
 
 from . import __version__
+from . import case as case_mod
 from . import config as config_mod
 from . import creds, recipes, search, tools_cache
-from .offloop import TimedOut, on_own_thread, within
+from .offloop import LatestWriter, TimedOut, on_own_thread, within
 from . import export as export_mod
 from .case import FROM_NEWER, LOG_WAIT_SECONDS, SENSITIVITIES, Case, FromNewer, _slug, clean_text, fence, utf8
 from .config import Config, Host, Provider, data_dir, private_dir
@@ -2901,6 +2902,71 @@ class Engine:
 
     def load_draft(self, case_id: str) -> dict:
         return self._case_by_id(case_id).load_draft()
+
+    # A draft's save is waited for this long: the page saves as the technician types, and one that hasn't
+    # landed by then is made when the case's folder answers, unless a newer one has been by then. A draft's
+    # read is given CASE_ACTION_SECONDS, then the chat box is left as it is.
+    DRAFT_SAVE_SECONDS = PERSIST_WAIT_SECONDS
+
+    def _drafts_of(self, case_id: str) -> tuple[Case | None, LatestWriter]:
+        """The open case when it is the one `case_id` names (else None: it is read from its folder when
+        needed), and the writer of that case's drafts."""
+        if not re.fullmatch(r"[\w.-]+", case_id or "") or case_id in (".", ".."):
+            raise UserError(f"No case {case_id}.")
+        return (self.case if self.case and self.case.id == case_id else None,
+                case_mod.draft_writer(data_dir() / "cases" / case_id))
+
+    async def keep_draft(self, case_id: str, text: str, images: list) -> dict:
+        """save_draft() off the event loop: by the case's draft writer (case.draft_writer), waited for
+        DRAFT_SAVE_SECONDS. Until Dec 2026 it was waited for without a limit (asyncio.to_thread). One not
+        written by then is let go: written when the folder answers, in the order the saves were asked
+        for, so never over a newer one (Case.save_draft's number, taken here). {"saved": whether it was}."""
+        case, writer = self._drafts_of(case_id)
+        images = [i for i in (images if isinstance(images, list) else [])
+                  if isinstance(i, str) and i.startswith("data:image/") and len(i) <= self.DRAFT_IMAGE_CHARS]
+        text, images = clean_text(str(text or ""))[:100_000], images[:self.DRAFT_IMAGES]
+        seq, said = case_mod.next_draft_seq(), {}
+
+        def write() -> None:            # on the writer's thread
+            try:
+                (case or Case.load(case_id)).save_draft(text, images, seq=seq)
+            except (OSError, ValueError) as e:
+                said["error"] = e
+        done = writer.queue(write)
+        if not await self._waited(done, self.DRAFT_SAVE_SECONDS):
+            return {"saved": False}
+        if "error" in said:
+            e = said["error"]
+            raise UserError(f"No case {case_id}." if isinstance(e, ValueError) else f"Could not save the draft: {e}")
+        return {"saved": True}
+
+    async def read_draft(self, case_id: str) -> dict:
+        """load_draft() off the event loop, after the case's draft saves still waiting (case.draft_writer):
+        given CASE_ACTION_SECONDS, then the chat box is left as it is ("unread")."""
+        case, writer = self._drafts_of(case_id)
+        found: dict = {}
+
+        def read() -> None:             # on the writer's thread
+            try:
+                found["draft"] = (case or Case.load(case_id)).load_draft()
+            except (OSError, ValueError):
+                found["missing"] = True
+        if not await self._waited(writer.after(read), CASE_ACTION_SECONDS):
+            return {"text": "", "images": [], "unread": True}
+        if found.get("missing"):
+            raise UserError(f"No case {case_id}.")
+        return found["draft"]
+
+    @staticmethod
+    async def _waited(done: threading.Event, seconds: float) -> bool:
+        """Wait for `done`, set on another thread, without holding up the event loop, `seconds` at most;
+        whether it was set."""
+        end = time.monotonic() + seconds
+        while not done.is_set():
+            if time.monotonic() >= end:
+                return False
+            await asyncio.sleep(0.02)
+        return True
 
     def _attach_case(self, img_desc: dict | None = None) -> None:
         """The open case's own files and settings take effect. `img_desc`: its image descriptions,

@@ -335,3 +335,73 @@ async def test_an_images_description_is_kept_without_waiting_on_a_folder_that_do
         gate.set()
     assert "8) Shell" in desc["text"] and engine._img_desc["img-1.png"] is desc     # described, and kept here
     assert took < ANSWERS_AFTER - 1 and ticks >= 10
+
+
+async def _drafts_asked(engine, calls, gate):
+    """Each (method, path, body) of `calls` asked in turn of the page's routes while the folder doesn't answer:
+    [(status, json)], how long they took in all, how often the event loop ran meanwhile."""
+    app = create_app("main", lambda emit: engine)
+    app.state.engine = engine
+    ticks, out = 0, []
+
+    async def tick():
+        nonlocal ticks
+        while True:
+            await asyncio.sleep(0.01)
+            ticks += 1
+    ticker = asyncio.create_task(tick())
+    answers = threading.Timer(ANSWERS_AFTER, gate.set)
+    answers.start()
+    started = time.monotonic()
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as c:
+            for method, path, body in calls:
+                r = await c.request(method, path, json=body, headers={"x-token": "main"})
+                out.append((r.status_code, r.json()))
+    finally:
+        took = time.monotonic() - started
+        ticker.cancel()
+        answers.cancel()
+    return out, took, ticks
+
+
+async def test_a_draft_not_read_in_time_leaves_the_chat_box_as_it_is(stuck):
+    """The chat box's draft was read with no limit (asyncio.to_thread): a case folder that didn't answer held the
+    page's switch of case for as long."""
+    engine, _, mp, gate = stuck
+    engine.new_case("open now", "open")
+    engine.save_draft(engine.case.id, "half a message", [])
+    mp.setattr(Path, "read_text", _stuck_until(gate, Path.read_text, lambda self, *a, **k: self.name == "draft.json"))
+    try:
+        out, took, ticks = await _drafts_asked(engine, [("GET", f"/api/draft?case_id={engine.case.id}", None)], gate)
+    finally:
+        gate.set()
+    assert took < ANSWERS_AFTER - 1 and ticks >= 10, (took, ticks)
+    assert out == [(200, {"text": "", "images": [], "unread": True})]       # nothing alarming: the box is left alone
+
+
+async def test_a_draft_saved_while_the_folder_doesnt_answer_is_let_go_and_never_lands_over_a_newer_one(stuck):
+    """A draft's save was waited for with no limit (asyncio.to_thread), and each waited on a thread of its own: the
+    page waited for a folder that didn't answer, and a save that landed late could be an older one."""
+    engine, _, mp, gate = stuck
+    mp.setattr(type(engine), "DRAFT_SAVE_SECONDS", 0.3, raising=False)
+    engine.new_case("open now", "open")
+    cid = engine.case.id
+    from datoolkit import case as case_mod
+
+    mp.setattr(case_mod, "write_atomic", _stuck_until(gate, case_mod.write_atomic,
+                                                       lambda path, *a, **k: Path(path).name == "draft.json"))
+    saves = [("POST", "/api/draft", {"case_id": cid, "text": text, "images": []})
+             for text in ("first words", "first words and more", "the whole message")]
+    out, took, ticks = await _drafts_asked(engine, saves, gate)
+    assert took < ANSWERS_AFTER - 1 and ticks >= 10, (took, ticks)
+    assert all(status == 200 for status, _ in out)
+    gate.set()                           # the folder answers: what was waiting is written, in order
+    draft = engine.case.dir / "draft.json"
+    for _ in range(200):
+        if draft.exists() and "whole" in draft.read_text():
+            break
+        await asyncio.sleep(0.02)
+    await asyncio.sleep(0.3)
+    assert json.loads(draft.read_text())["text"] == "the whole message"
+    assert (await engine.read_draft(cid))["text"] == "the whole message"

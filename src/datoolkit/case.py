@@ -351,14 +351,15 @@ class Case:
             return ""
         return kept.name
 
-    def save_draft(self, text: str, images: list[str]) -> None:
+    def save_draft(self, text: str, images: list[str], seq: int | None = None) -> None:
         """The chat box's message not sent yet and the photos attached to it (draft.json).
         Saves of one case land in the order they were asked for: the page saves as the
         technician types, each save on a thread of its own, and one with photos takes long
         enough to be overtaken by the next. Until Nov 2026 the older one could finish last and
         put back photos just removed, and both wrote one draft.tmp. Each save takes a number as
-        it begins, and one that finds a later number already written does nothing."""
-        seq = next(_draft_seq)
+        it begins, and one that finds a later number already written does nothing. `seq`: its
+        number, taken where it was asked for (next_draft_seq), when that isn't here."""
+        seq = next(_draft_seq) if seq is None else seq
         path = self.dir / "draft.json"
         data = _json_bytes({"text": text, "images": images}) if text.strip() or images else None
         with _drafts_guard:
@@ -587,6 +588,23 @@ class _DraftOrder:
 _draft_seq = itertools.count(1)
 _drafts: dict[str, _DraftOrder] = {}       # case directory -> its draft saves
 _drafts_guard = threading.Lock()
+_draft_writers: dict[str, LatestWriter] = {}
+
+
+def next_draft_seq() -> int:
+    """The number of a draft save (Case.save_draft), taken in the order the saves were asked for."""
+    return next(_draft_seq)
+
+
+def draft_writer(folder: Path) -> LatestWriter:
+    """The writer of the drafts of the case in `folder` (Engine.keep_draft): one to each case, so the
+    saves of one case's draft are made in turn, the newest of those waiting, and its reads after them.
+    Keyed by the folder as named, which needs nothing of the disk."""
+    with _drafts_guard:
+        writer = _draft_writers.get(str(folder))
+        if writer is None:
+            writer = _draft_writers[str(folder)] = LatestWriter("datoolkit-case-draft")
+        return writer
 
 
 def _lock_dir(d: Path) -> int | None:
