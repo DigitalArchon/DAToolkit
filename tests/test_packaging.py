@@ -288,8 +288,31 @@ def test_every_locked_package_carries_a_hash_and_the_lock_tools_are_named_exactl
             assert "--hash=sha256:" in hashes, f"{name}.lock: {package}=={version}"
     wanted = (PACKAGING / "lock-requirements.in").read_text()
     locked = (PACKAGING / "lock-requirements.lock").read_text()
-    for pin in ("pip==26.2.2", "pip-tools==7.6.1"):
+    for pin in ("pip==26.2.2", "pip-tools==7.6.2"):
         assert re.search(rf"(?m)^{re.escape(pin)}$", wanted) and re.search(rf"(?m)^{re.escape(pin)} ", locked), pin
+
+
+@pytest.mark.parametrize("name", ["requirements", "build-requirements", "sdists", "lock-requirements",
+                                  "test-requirements"])
+def test_every_lock_names_the_command_that_wrote_it(name):
+    """pip-tools 7.6.1 under click 8.5 wrote --no-index into every lock's command line, which build.sh
+    never passes: whoever reran the command a lock names would have resolved against no index at all.
+    7.6.2 writes what was run: each header's options are those of the pip-compile build.sh runs for
+    it, and it names its own file and what it was resolved from. (DA Vibe Manager's, Dec 2026.)"""
+    header = re.search(r"(?m)^#    (pip-compile .*)$", (PACKAGING / f"{name}.lock").read_text())
+    assert header, f"{name}.lock names no command"
+    recorded = header.group(1).split()
+    run = next(line for line in _commands(BUILD) if '"$V/pip-compile"' in line
+               and ("pyproject.toml" in line if name == "requirements" else '"$name.in"' in line))
+
+    def options(words):
+        return {word.split("=", 1)[0] for word in words if word.startswith("--")} - {"--output-file"}
+    # build.sh writes "--extra kerberos"; pip-compile records it as "--extra=kerberos"
+    assert options(recorded) == options(run.split()), header.group(1)
+    assert f"--output-file=packaging/appimage/{name}.lock" in recorded
+    assert recorded[-1] == ("./pyproject.toml" if name == "requirements" else f"{name}.in")
+    if name == "requirements":
+        assert "--extra=kerberos" in recorded           # the AppImage's WinRM Kerberos
 
 
 def test_the_appimages_python_is_a_3_12_past_its_security_releases():
