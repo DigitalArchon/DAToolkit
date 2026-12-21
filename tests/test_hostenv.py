@@ -52,6 +52,17 @@ def test_what_apprun_set_for_tls_stays_out_of_child_programs(appimage):
         assert not set(hostenv.CA_VARS) & set(host_env())
 
 
+def test_the_v3_verifiers_folder_apprun_names_stays_out_of_child_programs(appimage):
+    """AppRun names Tinfoil's V3 verifier's folder for DA Toolkit itself (DATOOLKIT_TINFOIL_V3) and lists it in
+    APPRUN_SET: it means nothing to the technician's shells, and stays out of them; one of the technician's own,
+    not AppRun's, is theirs."""
+    appimage.setenv("DATOOLKIT_TINFOIL_V3", "/tmp/.mount_DAToolkit/usr/lib/tinfoil-v3")
+    appimage.setenv(hostenv.APPRUN_SET, "DATOOLKIT_TINFOIL_V3")
+    assert "DATOOLKIT_TINFOIL_V3" not in host_env()
+    appimage.setenv(hostenv.APPRUN_SET, "")
+    assert host_env()["DATOOLKIT_TINFOIL_V3"] == "/tmp/.mount_DAToolkit/usr/lib/tinfoil-v3"
+
+
 def test_the_technicians_own_ca_settings_reach_child_programs(appimage):
     # a bundle of their own in both (a company's CA): AppRun changed nothing, and nothing is taken away
     appimage.setenv("SSL_CERT_FILE", "/home/x/corp-ca.pem")

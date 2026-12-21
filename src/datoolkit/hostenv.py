@@ -18,6 +18,9 @@ APPIMAGE_VARS = ("APPIMAGE", "APPDIR", "ARGV0", "OWD", "APPIMAGE_EXTRACT_AND_RUN
 APPRUN_CA_BUNDLES = ("/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt",
                      "/etc/ssl/ca-bundle.pem", "/etc/pki/tls/cert.pem", "/etc/ssl/cert.pem")
 CA_VARS = ("SSL_CERT_FILE", "REQUESTS_CA_BUNDLE")
+# What AppRun may set for DA Toolkit itself and name in APPRUN_SET: the TLS variables, and the folder of
+# Tinfoil's V3 verifier (llm/tinfoil_direct.py verifier_folder), which means nothing to another program
+APPRUN_VARS = (*CA_VARS, "DATOOLKIT_TINFOIL_V3")
 # variables DAToolkit changed for itself, with their values before (None: they weren't set)
 ORIGINAL: dict[str, str | None] = {}
 
@@ -101,8 +104,9 @@ def _set_by_apprun(env) -> set[str]:
     the system's default), and one with a bundle of their own keeps both variables."""
     if APPRUN_SET in env:
         # said by AppRun itself, however it was started: from the AppImage, or from an extracted one,
-        # where the runtime's own variables (APPDIR, APPIMAGE) aren't there to go by
-        return set(env[APPRUN_SET].split()) & set(CA_VARS)
+        # where the runtime's own variables (APPDIR, APPIMAGE) aren't there to go by; the V3 verifier's
+        # folder too, which AppRun always sets (APPRUN_VARS)
+        return set(env[APPRUN_SET].split()) & set(APPRUN_VARS)
     if not (env.get("APPDIR") or env.get("APPIMAGE")):
         return set()
     found = set()
