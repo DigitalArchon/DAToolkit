@@ -294,8 +294,8 @@ def test_every_locked_package_carries_a_hash_and_the_lock_tools_are_named_exactl
 
 def test_the_lock_meets_every_floor_pyproject_sets():
     """A relock keeps what the lock already pins, so a floor raised for an advisory (certifi's
-    root, brotli's out-of-bounds write, pyasn1's and dnspython's denials of service) is only as
-    good as the relock that followed it. (DA Assistant's, 9b1d6b8.)"""
+    root, brotli's out-of-bounds write, pyasn1's, dnspython's and opentelemetry-api's denials of
+    service) is only as good as the relock that followed it. (DA Assistant's, 9b1d6b8.)"""
     import tomllib
 
     def version(text):
@@ -308,6 +308,7 @@ def test_the_lock_meets_every_floor_pyproject_sets():
     floors = [(found.group(1), found.group(2)) for dep in deps
               if (found := re.match(r"([A-Za-z0-9_.-]+)(?:\[[^\]]*\])?>=([0-9.]+)", dep))]
     assert ("pyasn1", "0.6.5") in floors and ("dnspython", "2.9.2") in floors
+    assert ("opentelemetry-api", "1.45.2") in floors
     assert ("cryptography", "50.0.2") in floors, "what the lock ships, for a source install too"
     locked = {key(name): pin for name, pin in
               re.findall(r"(?m)^([\w.-]+)(?:\[[^\]]*\])?==(\S+) \\$", (PACKAGING / "requirements.lock").read_text())}
