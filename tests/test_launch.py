@@ -527,6 +527,47 @@ def test_a_signal_ends_the_app_in_the_browser_even_when_its_event_loop_is_held_u
             proc.wait(5)
 
 
+def test_uvicorn_serving_on_its_thread_leaves_the_signals_to_datoolkit():
+    """The quit path on Ctrl+C, SIGTERM and SIGHUP is DA Toolkit's own (stop_on_signals; the window's
+    are GLib's): uvicorn runs on a thread of its own, where it takes no signal (a uvicorn Server
+    installs its handlers only from the main thread, and 0.54 has no install_signal_handlers to set).
+    Were a uvicorn to take them anyway, a signal would stop the server without the engine's ending
+    being waited for (wait_for_server) or a second signal ending the process at once. Here a server
+    serving on its thread leaves the handlers as stop_on_signals set them, and SIGTERM's ends it."""
+    import signal
+    import threading
+    import time
+
+    import uvicorn
+
+    async def asgi(scope, receive, send):
+        await send({"type": "http.response.start", "status": 204, "headers": []})
+        await send({"type": "http.response.body", "body": b""})
+
+    names = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+    before = {sig: signal.getsignal(sig) for sig in names}
+    server = uvicorn.Server(uvicorn.Config(asgi, host="127.0.0.1", port=0, log_level="warning", lifespan="off"))
+    thread = threading.Thread(target=server.run, daemon=True)
+    try:
+        again = app_mod.stop_on_signals(server)
+        ours = {sig: signal.getsignal(sig) for sig in names}
+        thread.start()
+        deadline = time.monotonic() + 10
+        while not server.started and thread.is_alive() and time.monotonic() < deadline:
+            thread.join(0.05)                    # until it serves: its socket listening
+        assert server.started, "the server didn't start"
+        assert {sig: signal.getsignal(sig) for sig in names} == ours
+        ours[signal.SIGTERM](signal.SIGTERM, None)      # as the signal would
+        thread.join(app_mod.STOP_SECONDS)
+        assert not thread.is_alive() and server.should_exit and not again.is_set()
+    finally:
+        server.should_exit = server.force_exit = True
+        if thread.is_alive():
+            thread.join(5)
+        for sig, handler in before.items():
+            signal.signal(sig, handler)
+
+
 def test_a_server_that_doesnt_start_is_given_up_on(tmp_path):
     """main waited for the server to say it had started, with no limit: an engine whose start was
     held up kept the app, with no window, for good."""
