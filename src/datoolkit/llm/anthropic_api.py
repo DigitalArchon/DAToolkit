@@ -64,7 +64,7 @@ from . import netguard
 from .privacy import PROXY_ERROR_TEXT, anthropic_bearer, plain_refusal
 from .private_mode import relay_said
 from .providers import is_official_anthropic
-from .secure_http import ProviderError, loads
+from .secure_http import ProviderError, loads, without_fingerprints
 
 THINKING_BETA = "thinking-binding-controls-2026-08-01"
 # What the API does with a thinking block whose history changed anyway: drop it and carry on.
@@ -506,8 +506,8 @@ class AnthropicClient:
         self._client = _Anthropic(
             **credential, base_url=base, max_retries=1,
             timeout=anthropic.Timeout(600, connect=CONNECT_TIMEOUT),
-            http_client=http_client or anthropic.DefaultAsyncHttpxClient(
-                follow_redirects=False, **reading_options(base_url)))
+            http_client=without_fingerprints(http_client or anthropic.DefaultAsyncHttpxClient(
+                follow_redirects=False, **reading_options(base_url))))
         self._caps = caps or {}
 
     async def list_models(self) -> list[str]:

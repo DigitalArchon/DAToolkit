@@ -13,6 +13,9 @@ Ported from SealedLore (providers/http.py), where the verifier comes from:
   only gzip and deflate are asked for (`ACCEPT_ENCODING`), a body sent another way is refused
   unread, an error's is read to MAX_ERROR_BYTES and no further, and any other to MAX_BODY_BYTES,
   counted as decoded. JSON from outside is read by `loads`, nested no deeper than MAX_NESTING.
+- **Nothing describes this computer or the software** (the user's rule for every DA app, Dec 2026:
+  no telemetry of any kind): every request the app makes calls its client `USER_AGENT`, the same on
+  every computer, and none carries the SDKs' X-Stainless-* headers (`without_fingerprints`).
 """
 
 from __future__ import annotations
@@ -40,6 +43,73 @@ MAX_ERROR_BYTES = 64 * 1024
 # parser itself gives up near a thousand levels with a RecursionError, and what reads the result
 # (a canonical form, a copy, a model's validation) recurses too.
 MAX_NESTING = 200
+# What every request the app makes calls its client: the same on every computer, naming no operating
+# system, processor, runtime, library or version. httpx's own said "python-httpx/0.28.1", the SDKs'
+# "AsyncOpenAI/Python 3.37.0" and the like, beside their X-Stainless-* headers (the operating system,
+# the processor, Python and their versions, the retry count). The modules DA Vibe Manager and DA
+# Private Coder copy name it as this module's USER_AGENT; each app gives it its own name.
+USER_AGENT = "DAToolkit"
+# The SDKs' headers that describe the computer and the software (Stainless-built: openai, anthropic)
+FINGERPRINT_PREFIX = "x-stainless-"
+
+
+def strip_fingerprints(headers) -> None:
+    """Take every X-Stainless-* header off `headers` (httpx's or httpx2's) and give it USER_AGENT."""
+    for name in [n for n in headers.keys() if n.lower().startswith(FINGERPRINT_PREFIX)]:
+        del headers[name]
+    headers["User-Agent"] = USER_AGENT
+
+
+class _NoFingerprints:
+    """A client's transport, sending each request without the headers that describe this computer or
+    the software (`strip_fingerprints`), on a copy of the request: the client's own is left as it was,
+    for what reads it back once it is sent (the OpenAI SDK reads its X-Stainless-Raw-Response there:
+    DA Vibe Manager's, Dec 2026). httpx's and httpx2's transports alike, sync and async."""
+
+    def __init__(self, inner):
+        self.inner = inner
+
+    def _wire(self, request):
+        headers = type(request.headers)(request.headers)
+        strip_fingerprints(headers)
+        return type(request)(request.method, request.url, headers=headers, stream=request.stream,
+                             extensions=request.extensions)
+
+    def handle_request(self, request):
+        return self.inner.handle_request(self._wire(request))
+
+    async def handle_async_request(self, request):
+        return await self.inner.handle_async_request(self._wire(request))
+
+    def close(self) -> None:
+        self.inner.close()
+
+    async def aclose(self) -> None:
+        await self.inner.aclose()
+
+    def __enter__(self):
+        self.inner.__enter__()
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.inner.__exit__(*exc)
+
+    async def __aenter__(self):
+        await self.inner.__aenter__()
+        return self
+
+    async def __aexit__(self, *exc) -> None:
+        await self.inner.__aexit__(*exc)
+
+
+def without_fingerprints(client):
+    """`client` (httpx's or httpx2's, sync or async, an SDK's among them), every transport it sends
+    through, its proxies' included, wrapped in _NoFingerprints. Returns it."""
+    if not isinstance(client._transport, _NoFingerprints):
+        client._transport = _NoFingerprints(client._transport)
+    client._mounts = {pattern: t if t is None or isinstance(t, _NoFingerprints) else _NoFingerprints(t)
+                      for pattern, t in client._mounts.items()}
+    return client
 
 
 class TooDeep(ValueError):
@@ -188,4 +258,5 @@ def make_client(base_url: str, **kwargs: Any) -> httpx.Client:
     hooks["response"] = [*hooks.get("response", ()), refuse_insecure_redirect, capped_body]
     headers = httpx.Headers(kwargs.pop("headers", None))
     headers.setdefault("Accept-Encoding", ACCEPT_ENCODING)
-    return httpx.Client(event_hooks=hooks, headers=headers, **kwargs)
+    headers["User-Agent"] = USER_AGENT
+    return without_fingerprints(httpx.Client(event_hooks=hooks, headers=headers, **kwargs))

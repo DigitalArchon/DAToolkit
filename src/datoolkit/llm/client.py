@@ -20,7 +20,8 @@ from openai.types.chat import ChatCompletionChunk
 
 from . import netguard
 from .errors import error_words
-from .secure_http import ACCEPT_ENCODING, MAX_BODY_BYTES, MAX_ERROR_BYTES, ProviderError, encoded, loads, too_much
+from .secure_http import (ACCEPT_ENCODING, MAX_BODY_BYTES, MAX_ERROR_BYTES, USER_AGENT, ProviderError, encoded,
+                          loads, too_much, without_fingerprints)
 
 # standard: plaintext to a cloud provider. tee: runs in an enclave, but the prompt passes the
 # provider's gateway in the clear. e2ee: sealed on this machine to an attested enclave's key
@@ -109,8 +110,8 @@ def reading_options(base_url: str) -> dict:
     an SDK's, which is httpx2's): only gzip and deflate asked for (secure_http.ACCEPT_ENCODING; httpx
     asks for br too whenever brotli is installed, whose output per piece has no bound), and its
     bodies read only so far (`capped_lines`)."""
-    return {"headers": {"Accept-Encoding": ACCEPT_ENCODING}, "event_hooks": {"response": [capped_lines]},
-            **local_http_options(base_url)}
+    return {"headers": {"Accept-Encoding": ACCEPT_ENCODING, "User-Agent": USER_AGENT},
+            "event_hooks": {"response": [capped_lines]}, **local_http_options(base_url)}
 
 
 def detect_tier(model_id: str, base_url: str, overrides: dict[str, str] | None = None, api: str = "") -> str:
@@ -330,8 +331,8 @@ class LLMClient:
         self.base_url = base_url
         self._client = _OpenAI(base_url=base_url, api_key=api_key or "not-needed", max_retries=1,
                                timeout=Timeout(300, connect=CONNECT_TIMEOUT),
-                               http_client=http_client or DefaultAsyncHttpxClient(
-                                   follow_redirects=False, **reading_options(base_url)))
+                               http_client=without_fingerprints(http_client or DefaultAsyncHttpxClient(
+                                   follow_redirects=False, **reading_options(base_url))))
 
     def _refuse_sealed(self, model: str, what: str = "this request") -> None:
         """Nothing goes in the clear to an end-to-end encrypted endpoint (Tinfoil's host), nor a

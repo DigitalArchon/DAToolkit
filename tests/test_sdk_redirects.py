@@ -80,10 +80,12 @@ class Network:
 
     def __init__(self):
         self.sent: list[str] = []
+        self.headers: list[dict[str, str]] = []
         self.answers: dict[str, str] = {}
 
     def send(self, request):
         self.sent.append(request.url)
+        self.headers.append({k.lower(): v for k, v in request.headers.items()})
         response = requests.Response()
         response.url, response.request = request.url, request
         target = self.answers.get(request.url)
@@ -208,6 +210,8 @@ def test_attesting_guards_the_sdk_first(net):
     with pytest.raises(requests.RequestException, match="isn't https"):
         private_mode.tinfoil_verify("https://nano-gpt.com/api/v1/private/tinfoil", "s" * 64)
     assert net.sent == [URL]
+    # and with the app's own User-Agent (secure_http.USER_AGENT), never requests' name and version
+    assert net.headers[0]["user-agent"] == "DAToolkit"
 
 
 def test_without_the_sdk_there_is_nothing_to_guard(net):
@@ -286,7 +290,7 @@ def fetched(fetcher, url=TUF_URL) -> bytes:
 
 
 def guarded_fetcher():
-    return sdk_guard._fetcher_class(netguard.is_local)(app_user_agent="sigstore-python/4.5.0")
+    return sdk_guard._fetcher_class(netguard.is_local, user_agent="DAToolkit")(app_user_agent="sigstore-python/4.5.0")
 
 
 def test_unguarded_tufs_own_fetcher_follows_one_into_the_clear(wire):
@@ -318,8 +322,9 @@ def test_the_guarded_fetcher_follows_one_that_stays_on_https_and_a_relative_one_
     wire.answers[TUF_URL] = "/elsewhere/14.root.json"
     assert fetched(guarded_fetcher()) == b"fine"
     assert wire.sent == [TUF_URL, "https://tuf.example/elsewhere/14.root.json"]
-    # TUF's own User-Agent, sigstore's before it, as its fetcher sends them
-    assert set(wire.agents) == {f"sigstore-python/4.5.0 python-tuf/{__import__('tuf').__version__}"}
+    # The app's own User-Agent alone, never sigstore's and TUF's names and versions, which TUF's own
+    # fetcher sends (the user's rule: no telemetry of any kind, Dec 2026)
+    assert set(wire.agents) == {"DAToolkit"}
 
 
 def test_the_guarded_fetcher_follows_only_a_few(wire):
@@ -446,3 +451,91 @@ def test_a_source_install_takes_only_the_sigstore_and_tuf_the_guard_knows():
     assert "sigstore" in allowed and "tuf" in allowed, "pyproject.toml must bound sigstore and tuf"
     assert "4.5.1" in allowed["sigstore"] and "4.6.0" not in allowed["sigstore"]
     assert "7.0.1" in allowed["tuf"] and "7.1.0" not in allowed["tuf"]
+
+
+# ---------------------------------------------------------------- what the guarded fetches say of themselves
+# The user's rule (Dec 21 2026): no telemetry of any kind, the headers that describe the software included.
+# Each fetch the guard governs sends the app's own User-Agent alone, and none of the headers by which the
+# SDK names itself (tinfoil's Tinfoil-SDK and Tinfoil-SDK-Version). SealedLore's tests (dd5ee74), ported.
+
+
+class HeadServer:
+    """A server on this computer: each request's head as it arrived, answered with a 200."""
+
+    def __init__(self) -> None:
+        import socket
+        import threading
+
+        self.heads: list[bytes] = []
+        self.listener = socket.create_server(("127.0.0.1", 0))
+        self.port = self.listener.getsockname()[1]
+        threading.Thread(target=self._serve, daemon=True).start()
+
+    def _serve(self) -> None:
+        while True:
+            try:
+                conn, _ = self.listener.accept()
+            except OSError:
+                return
+            with conn:
+                data = b""
+                while b"\r\n\r\n" not in data:
+                    piece = conn.recv(65536)
+                    if not piece:
+                        break
+                    data += piece
+                self.heads.append(data.split(b"\r\n\r\n", 1)[0])
+                conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nfine")
+
+    def url(self, path: str = "/") -> str:
+        return f"http://127.0.0.1:{self.port}{path}"
+
+    def headers(self) -> list[dict[str, str]]:
+        return [{k.strip().lower(): v.strip() for k, _, v in (line.partition(":") for line in
+                                                                head.decode("latin-1").split("\r\n")[1:])}
+                for head in self.heads]
+
+    def close(self) -> None:
+        self.listener.close()
+
+
+@pytest.fixture
+def server():
+    made = HeadServer()
+    yield made
+    made.close()
+
+
+def says_only_its_name(headers: dict[str, str]) -> None:
+    assert headers["user-agent"] == "DAToolkit", headers
+    assert not [name for name in headers if name.startswith(("tinfoil-sdk", "x-stainless"))], headers
+    assert not any(word in value.lower() for value in headers.values()
+                   for word in ("python", "requests", "urllib3", "sigstore", "tuf/"))
+
+
+def test_the_sdks_requests_say_only_the_apps_name_on_the_wire(server):
+    """requests' python-requests/<version>, and tinfoil's Tinfoil-SDK and Tinfoil-SDK-Version (which it puts on
+    its attestation requests), never leave."""
+    with sdk_guard._session_class(netguard.is_local, user_agent="DAToolkit")() as session:
+        reply = session.post(server.url("/attestation"), json={}, timeout=10, headers={
+            "Tinfoil-SDK": "tinfoil-python", "Tinfoil-SDK-Version": "0.15.0", "X-Stainless-OS": "Linux"})
+    assert reply.text == "fine"
+    [headers] = server.headers()
+    says_only_its_name(headers)
+
+
+def test_a_redirects_request_says_only_the_apps_name_too(net):
+    assert sdk_guard.guard(netguard.is_local, user_agent="DAToolkit")
+    net.answers[URL] = "https://objects.example/release"
+    module("github").requests.get(URL, headers={"Tinfoil-SDK-Version": "0.15.0"}, timeout=5)
+    assert net.sent == [URL, "https://objects.example/release"]
+    for headers in net.headers:
+        says_only_its_name(headers)
+
+
+def test_sigstores_trust_root_fetch_says_only_the_apps_name_on_the_wire(server):
+    """TUF's own fetcher sends sigstore-python/<version> python-tuf/<version>; the guarded one, the app's name
+    alone."""
+    assert fetched(guarded_fetcher(), server.url("/14.root.json")) == b"fine"
+    [headers] = server.headers()
+    says_only_its_name(headers)
