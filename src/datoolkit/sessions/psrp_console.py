@@ -4,6 +4,10 @@ Connection settings arrive as JSON in DATOOLKIT_PSRP (no secrets); the password 
 through the askpass bridge. Limitations: single-line input, no Read-Host/Get-Credential
 prompts, no tab completion.
 
+The technician's lines are read by the console itself (`LineReader`), not by readline: the
+AppImage's readline is libedit, which took a pasted line in the square of its length (Queue →
+Run and a tool's transfer come as pastes), and a 300 KB tool's transfer for hours (Dec 2026).
+
 Ctrl+C never interrupts an exchange with the server. Over plain HTTP, NTLM and Negotiate
 encrypt every message on the authenticated connection, and a request cut off half way
 leaves pypsrp unable to talk to the server again: every later command, and the stop itself,
@@ -13,12 +17,14 @@ command is polled in short slices and stopped between them (POLL_SECONDS).
 
 from __future__ import annotations
 
+import codecs
 import json
 import os
-import readline  # noqa: F401 - enables line editing and history for input()
+import re
 import shutil
 import signal
 import sys
+import unicodedata
 
 RED, YELLOW, DIM, RESET = "\x1b[31m", "\x1b[33m", "\x1b[2m", "\x1b[0m"
 POLL_SECONDS = 1     # longest a Ctrl+C waits for the receive in flight before the stop is sent
@@ -132,11 +138,286 @@ def run_command(pool, line: str) -> None:
         print(f"{RED}Command failed.{RESET}")
 
 
+_PASTE_START, _PASTE_END = "\x1b[200~", "\x1b[201~"
+# An escape sequence as a terminal sends one for a key: CSI (ESC [ ... final) or SS3 (ESC O x)
+_SEQUENCE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1bO.", re.S)
+# A run of what is typed as it is (no control character): inserted, and drawn, at once
+_PLAIN = re.compile(r"[^\x00-\x1f\x7f]+")
+_KEYS = {
+    "\x1b[A": "up", "\x1bOA": "up", "\x1b[B": "down", "\x1bOB": "down",
+    "\x1b[C": "right", "\x1bOC": "right", "\x1b[D": "left", "\x1bOD": "left",
+    "\x1b[H": "home", "\x1bOH": "home", "\x1b[1~": "home", "\x1b[7~": "home",
+    "\x1b[F": "end", "\x1bOF": "end", "\x1b[4~": "end", "\x1b[8~": "end",
+    "\x1b[3~": "delete", "\x1b[1;5C": "word-right", "\x1b[1;5D": "word-left",
+    "\x01": "home", "\x05": "end", "\x02": "left", "\x06": "right", "\x10": "up", "\x0e": "down",
+    "\x7f": "backspace", "\x08": "backspace", "\x0b": "kill-end", "\x15": "kill-start", "\x17": "kill-word",
+    "\x0c": "clear", "\x03": "interrupt", "\x04": "eof", "\r": "enter", "\n": "enter",
+}
+
+
+def _width(text: str) -> int:
+    """Columns `text` takes in a terminal: two for a wide character, none for a combining one."""
+    if text.isascii():
+        return len(text)
+    return sum(0 if unicodedata.combining(c) else 2 if unicodedata.east_asian_width(c) in "WF" else 1 for c in text)
+
+
+class LineReader:
+    """The console's own line editing, in raw mode, for the technician's input (not readline's or libedit's).
+
+    python-build-standalone's readline module, the AppImage's, is libedit, which takes a bracketed paste a key at
+    a time and draws the whole line again after each: a pasted command cost the square of its length (16,000
+    characters 12 s, 50,000 over 100 s, a 300 KB tool's inline transfer hours), and Queue → Run and the tool
+    transfers reach the console as pastes (Dec 2026). Here a paste is taken whole and drawn once, and what is
+    typed at the end of the line is drawn as it comes; any other change draws the line again, once.
+
+    The keys: characters; Backspace and Delete; Left, Right, Home and End (Ctrl+B, F, A, E), Ctrl+Left and
+    Ctrl+Right by words; Up and Down (Ctrl+P, N) through this session's lines; Ctrl+U and Ctrl+K kill to the start
+    and the end, Ctrl+W the word before; Ctrl+L clears the screen; Enter takes the line; Ctrl+C gives it up
+    (KeyboardInterrupt), Ctrl+D on an empty line ends the console (EOFError, as the input's own end does). A
+    paste's line breaks take each line in turn, the rest of the paste waiting for the next read. Not a terminal
+    (a pipe): a line as it comes, unedited."""
+
+    def __init__(self, fd_in: int = 0, fd_out: int = 1) -> None:
+        self.fd_in, self.fd_out = fd_in, fd_out
+        self.history: list[str] = []
+        self._pending = ""                 # what was read and not yet taken: the rest of a paste, say
+        self._in_paste = False             # inside a bracketed paste, which may run on from one line to the next
+        self._decoder = codecs.getincrementaldecoder("utf-8")("replace")
+        self._text, self._pos, self._row, self._prompt = "", 0, 0, ""
+        self._end = 0                      # the columns the prompt and the line take
+
+    # --- the terminal -----------------------------------------------------------------------------
+
+    def read_line(self, prompt: str) -> str:
+        if not os.isatty(self.fd_in):
+            self._write(prompt)
+            line = sys.stdin.readline()
+            if not line:
+                raise EOFError
+            return line.rstrip("\r\n")
+        import termios
+
+        saved = termios.tcgetattr(self.fd_in)
+        mode = termios.tcgetattr(self.fd_in)
+        # no echo, no line buffering, no signals from keys (Ctrl+C is read as a key), no flow control
+        # (Ctrl+S would stop the terminal), a carriage return read as it is; output as before (\n is \r\n)
+        mode[0] &= ~(termios.ICRNL | termios.INLCR | termios.IGNCR | termios.IXON)
+        mode[3] &= ~(termios.ECHO | termios.ICANON | termios.ISIG | termios.IEXTEN)
+        mode[6][termios.VMIN], mode[6][termios.VTIME] = 1, 0
+        termios.tcsetattr(self.fd_in, termios.TCSADRAIN, mode)
+        try:
+            self._write("\x1b[?2004h")                     # bracketed paste: a paste comes marked
+            return self._edit(prompt)
+        finally:
+            try:
+                self._write("\x1b[?2004l")
+                termios.tcsetattr(self.fd_in, termios.TCSADRAIN, saved)
+            except (EOFError, OSError, termios.error):     # the terminal has gone: nothing to put back
+                pass
+
+    def _write(self, text: str) -> None:
+        data = text.encode("utf-8", "replace")
+        try:
+            while data:
+                data = data[os.write(self.fd_out, data):]
+        except OSError:                                    # EIO: the terminal has gone, as a read would find
+            raise EOFError from None
+
+    def _read(self) -> None:
+        try:
+            data = os.read(self.fd_in, 65536)
+        except OSError:                                    # EIO: the terminal's other side was closed
+            data = b""
+        if not data:
+            raise EOFError                                 # the terminal has gone: the session was closed
+        self._pending += self._decoder.decode(data)
+
+    def _columns(self) -> int:
+        try:
+            return os.get_terminal_size(self.fd_out).columns or 80
+        except OSError:
+            return 80
+
+    # --- drawing ----------------------------------------------------------------------------------
+
+    def _redraw(self) -> None:
+        """The line again, from the prompt, and the cursor where it is in it."""
+        columns = self._columns()
+        out = (f"\x1b[{self._row}A" if self._row else "") + "\r\x1b[J" + self._prompt + self._text
+        end = self._end = _width(self._prompt + self._text)
+        if end and end % columns == 0:
+            out += "\r\n"                                  # past the last column: on the next row, as typing would
+        at = _width(self._prompt + self._text[:self._pos])
+        up = end // columns - at // columns
+        out += (f"\x1b[{up}A" if up else "") + "\r" + (f"\x1b[{at % columns}C" if at % columns else "")
+        self._row = at // columns
+        self._write(out)
+
+    def _insert(self, text: str) -> None:
+        at_end = self._pos == len(self._text)
+        self._text = self._text[:self._pos] + text + self._text[self._pos:]
+        self._pos += len(text)
+        if not at_end:
+            self._redraw()
+            return
+        columns = self._columns()
+        end = self._end = self._end + _width(text)
+        self._write(text + ("\r\n" if end % columns == 0 else ""))
+        self._row = end // columns
+
+    def _set(self, text: str, pos: int) -> None:
+        self._text, self._pos = text, pos
+        self._redraw()
+
+    # --- the keys ---------------------------------------------------------------------------------
+
+    def _token(self) -> str:
+        """The next key, sequence or run of characters typed as they are."""
+        while True:
+            if not self._pending:
+                self._read()
+            if self._pending.startswith("\x1b"):
+                found = _SEQUENCE.match(self._pending)
+                if found:
+                    self._pending = self._pending[found.end():]
+                    return found.group()
+                if len(self._pending) > 1 and self._pending[1] not in "[O":
+                    taken, self._pending = self._pending[:2], self._pending[2:]
+                    return taken                           # Alt and a key: nothing here
+                if len(self._pending) < 64:
+                    self._read()                           # the rest of the sequence is on its way
+                    continue
+                self._pending = self._pending[1:]          # no sequence at all: the escape alone, dropped
+                return "\x1b"
+            found = _PLAIN.match(self._pending)
+            if found:
+                self._pending = self._pending[found.end():]
+                return found.group()
+            taken, self._pending = self._pending[0], self._pending[1:]
+            return taken
+
+    def _paste(self) -> str | None:
+        """The paste under way, up to its end or its next line break, inserted whole. Returns the line when a
+        line break in the paste takes it (the rest of the paste waits for the next read), None once the paste
+        has ended."""
+        while True:
+            if not self._pending:
+                self._read()
+            end = self._pending.find(_PASTE_END)
+            stop = end if end >= 0 else len(self._pending)
+            if end < 0:                                    # what may be the start of the end marker waits
+                stop -= next((k for k in range(len(_PASTE_END) - 1, 0, -1)
+                              if self._pending.endswith(_PASTE_END[:k])), 0)
+            piece = self._pending[:stop]
+            breaks = [i for i in (piece.find("\r"), piece.find("\n")) if i >= 0]
+            if breaks:
+                brk = min(breaks)
+                self._insert(piece[:brk])
+                self._pending = self._pending[brk + (2 if piece[brk:brk + 2] == "\r\n" else 1):]
+                return self._take()
+            if piece:
+                self._insert(piece)
+                self._pending = self._pending[stop:]
+            if end >= 0:
+                self._pending = self._pending[len(_PASTE_END):]
+                self._in_paste = False
+                return None
+            self._read()
+
+    def _take(self) -> str:
+        line = self._text
+        if self._pos != len(line):
+            self._pos = len(line)
+            self._redraw()
+        self._write("\r\n")
+        if line and (not self.history or self.history[-1] != line):
+            self.history.append(line)
+        return line
+
+    def _edit(self, prompt: str) -> str:
+        self._text, self._pos, self._row, self._prompt = "", 0, 0, prompt
+        self._write(prompt)
+        browsing, kept = len(self.history), ""
+        while True:
+            if self._in_paste:
+                line = self._paste()
+                if line is not None:
+                    return line
+                continue
+            token = self._token()
+            key = _KEYS.get(token)
+            if token == _PASTE_START:
+                self._in_paste = True
+            elif key is None:
+                if token[0] >= " ":
+                    self._insert(token)                    # typed as it is; a sequence or control key not known: nothing
+            elif key == "enter":
+                return self._take()
+            elif key == "interrupt":
+                if self._pos != len(self._text):
+                    self._set(self._text, len(self._text))
+                self._write("^C")
+                raise KeyboardInterrupt
+            elif key == "eof":
+                if not self._text:
+                    raise EOFError
+                if self._pos < len(self._text):
+                    self._set(self._text[:self._pos] + self._text[self._pos + 1:], self._pos)
+            elif key == "backspace" and self._pos:
+                self._set(self._text[:self._pos - 1] + self._text[self._pos:], self._pos - 1)
+            elif key == "delete" and self._pos < len(self._text):
+                self._set(self._text[:self._pos] + self._text[self._pos + 1:], self._pos)
+            elif key == "left" and self._pos:
+                self._set(self._text, self._pos - 1)
+            elif key == "right" and self._pos < len(self._text):
+                self._set(self._text, self._pos + 1)
+            elif key == "home":
+                self._set(self._text, 0)
+            elif key == "end":
+                self._set(self._text, len(self._text))
+            elif key in ("word-left", "kill-word"):
+                start = self._pos
+                while start and self._text[start - 1] == " ":
+                    start -= 1
+                while start and self._text[start - 1] != " ":
+                    start -= 1
+                if key == "word-left":
+                    self._set(self._text, start)
+                else:
+                    self._set(self._text[:start] + self._text[self._pos:], start)
+            elif key == "word-right":
+                end = self._pos
+                while end < len(self._text) and self._text[end] == " ":
+                    end += 1
+                while end < len(self._text) and self._text[end] != " ":
+                    end += 1
+                self._set(self._text, end)
+            elif key == "kill-start":
+                self._set(self._text[self._pos:], 0)
+            elif key == "kill-end":
+                self._set(self._text[:self._pos], self._pos)
+            elif key == "clear":
+                self._write("\x1b[H\x1b[2J")
+                self._row = 0
+                self._redraw()
+            elif key in ("up", "down") and self.history:
+                if browsing == len(self.history):
+                    kept = self._text
+                browsing = max(0, browsing - 1) if key == "up" else min(len(self.history), browsing + 1)
+                text = kept if browsing == len(self.history) else self.history[browsing]
+                self._set(text, len(text))
+
+
+_reader = LineReader()
+
+
 def _read_line(prompt: str) -> str:
-    """input() with Ctrl+C raising KeyboardInterrupt: nothing is being sent while it waits."""
+    """The technician's next line (`LineReader`): Ctrl+C raises KeyboardInterrupt, as a SIGINT
+    from elsewhere does; nothing is being sent while it waits."""
     signal.signal(signal.SIGINT, signal.default_int_handler)
     try:
-        return input(prompt)
+        return _reader.read_line(prompt)
     finally:
         signal.signal(signal.SIGINT, _interrupt)
 

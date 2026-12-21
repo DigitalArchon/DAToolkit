@@ -1371,7 +1371,10 @@ fetched is in the case's audit log and timeline: the host, the session's id and 
     which of these it was.
     Negotiate with `DOMAIN\user`, or with an address, uses NTLM.
   - Commands are single-line. `Read-Host` and `Get-Credential` prompts and tab completion are
-    not supported.
+    not supported. A paste, however long, is taken whole (a paste of several lines runs them one
+    after another), and a line is edited with the arrows, Home and End, Backspace and Delete,
+    Ctrl+A, E, U, K and W, and Ctrl+Left and Right by words; Up and Down go through the session's
+    earlier lines, Ctrl+C gives up the line being typed and Ctrl+D on an empty line ends the session.
   - Variables persist between commands.
   - Output appears as the command produces it, so a slow command or a watch shows its
     progress. **Ctrl+C** stops the running command within about a second and keeps what it
