@@ -31,6 +31,13 @@ from ..engine import Engine, UserError
 from ..sessions import guac
 
 WEB_DIR = Path(__file__).resolve().parents[1] / "web"
+# FastAPI's own OpenTelemetry (0.142 on), off for both apps: nothing of what the window or the phone
+# asks is traced, measured or logged for anyone. Left to its defaults, FastAPI 0.142 set up exporters
+# from OTEL_EXPORTER_OTLP_* in the environment by itself, and 0.143 on does when
+# FASTAPI_OTEL_AUTO_CONFIGURE=true: with the OpenTelemetry SDK installed, a source install's requests
+# went as spans to that endpoint, over plain http too. Without the SDK (the AppImage) 0.142.0 didn't
+# start the server, and later ones only warn. An older FastAPI keeps the setting unused, in `extra`.
+TELEMETRY_OFF = {"auto_configure": False, "tracing": False, "metrics": False, "logs": False}
 COMPANION_FILES = {"style.css", "companion.js", "icon.svg"}
 # a photo is at most 6 MB (8 MB as base64, see Engine.clean_images) plus its description
 MAX_COMPANION_BODY = 10 * 1024 * 1024
@@ -270,8 +277,8 @@ def create_app(token: str, make_engine: Callable[[Callable[[dict], None]], Engin
             await app.state.companion.stop()
             await app.state.engine.stop()
 
-    app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
-    comp = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+    app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None, telemetry=dict(TELEMETRY_OFF))
+    comp = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, telemetry=dict(TELEMETRY_OFF))
     for a in (app, comp):
         a.router.route_class = BoundedRoute         # every body read as JSON from outside is (`BoundedRequest`)
     companion = CompanionServer(comp, companion_dir or config.config_dir())
