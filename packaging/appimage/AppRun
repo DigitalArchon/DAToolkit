@@ -30,5 +30,9 @@ if [ -n "${SSL_CERT_FILE:-}" ] && [ -z "${REQUESTS_CA_BUNDLE:-}" ]; then
     export REQUESTS_CA_BUNDLE="$SSL_CERT_FILE"
     DATOOLKIT_APPRUN_SET="${DATOOLKIT_APPRUN_SET:+$DATOOLKIT_APPRUN_SET }REQUESTS_CA_BUNDLE"
 fi
+# Tinfoil's V3 verifier, tinfoil 0.16.1 alone in a folder of its own: always the AppImage's own
+# (llm/tinfoil_direct.py verifier_folder, llm/tinfoil_v3.py).
+export DATOOLKIT_TINFOIL_V3="$HERE/usr/lib/tinfoil-v3"
+DATOOLKIT_APPRUN_SET="${DATOOLKIT_APPRUN_SET:+$DATOOLKIT_APPRUN_SET }DATOOLKIT_TINFOIL_V3"
 export DATOOLKIT_APPRUN_SET
 exec "$HERE/usr/python/bin/python3" -I -m datoolkit "$@"
