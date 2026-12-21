@@ -220,6 +220,35 @@ def test_the_console_checks_the_pin_on_its_own_connections(tmp_path):
         stop()
 
 
+def test_the_pin_holds_on_every_session_pypsrp_makes_for_itself(tmp_path):
+    # pypsrp builds its session when it first sends and, from 0.10, builds a new one to resend a
+    # message after the server has closed the connection: each must come from the pinned builder,
+    # or a connection carrying the login goes unchecked. Here through pypsrp's own send, and again
+    # after the transport is closed, as that resend closes it.
+    import requests
+    from pypsrp.exceptions import AuthenticationError
+    from pypsrp.wsman import WSMan
+
+    from datoolkit.sessions.psrp_console import pin_certificate
+
+    port, good, stop = _tls_server(tmp_path)
+    try:
+        for pin, ok in ((good, True), ("AB:" * 31 + "AB", False)):
+            wsman = WSMan("127.0.0.1", port=port, username="bob", password="pw", ssl=True, auth="basic",
+                          cert_validation=False, operation_timeout=5, read_timeout=10)
+            pin_certificate(wsman, pin)
+            for _ in range(2):
+                if ok:
+                    with pytest.raises(AuthenticationError):        # the server's 401: the request got there
+                        wsman.transport.send(b"<x/>", timeout=10)
+                else:
+                    with pytest.raises(requests.exceptions.SSLError, match="(?i)fingerprint"):
+                        wsman.transport.send(b"<x/>", timeout=10)
+                wsman.transport.close()       # from pypsrp 0.10 the next send builds a new session
+    finally:
+        stop()
+
+
 @pytest.mark.parametrize("host, ssl, through_proxy", [
     ("127.0.0.2", False, False),              # Basic over plain HTTP, the host's own tick given: the password itself
     ("192.168.250.9", True, False), ("fs01.local", True, False), ("[fd00::9]", True, False), ("localhost", False, False),
