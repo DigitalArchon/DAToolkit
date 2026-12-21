@@ -23,7 +23,9 @@ dependencies = [
     # files, YAML log configs and --reload, none of which DA Toolkit uses: until Nov 2026 the
     # AppImage carried them.
     "uvicorn>=0.29",
-    "websockets>=12",
+    # 17.4 caps how many frames one message may come in: empty fragments without end could take
+    # memory without limit (GHSA-6m5v-9gmr-5665, Oct 2026)
+    "websockets>=17.4",
     "httptools>=0.6",
     "uvloop>=0.19",
     "pywebview>=5",
@@ -87,6 +89,24 @@ dependencies = [
     # whose parsing took quadratic time (GHSA-mf5v-w3w3-f6cg, Nov 2026). The AppImage's lock stays
     # on the 1.45 line: 1.46 changes the logs API, which fastapi follows only from 0.165.2.
     "opentelemetry-api>=1.45.2",
+    # Past the advisories named against what the AppImage's lock stood on in Dec 2026 (the projects'
+    # own, not all in the advisory databases yet). starlette, under fastapi, which serves the window
+    # and the phone: a multipart charset chosen by the client could hold the event loop
+    # (GHSA-g2cf-gvmv-xqv6), a path with a newline at its end matched the route without it
+    # (GHSA-r9ph-x68w-rx5r), backtracking in routes with two parameters in one segment
+    # (GHSA-c375-xmjr-3hg8). httpx2, under the openai and anthropic SDKs, which carry every
+    # request to a provider: a line read without limit (GHSA-9333-m6rv-gmq9), a proxy's
+    # credentials sent on across a redirect (GHSA-5r6f-m46c-mphm), WebSocket fragments joined in
+    # quadratic time (GHSA-3w8q-h8jv-vvhw). pydantic: extra keys in JSON validation
+    # (GHSA-qpmf-fgh3-ff25, GHSA-3r8g-cqwr-jr29). platformdirs, which names sigstore's and
+    # tinfoil's cache folders: links and shared parents in the folders it makes (4.14.0's six and
+    # 4.14.8's ten advisories). bottle, under pywebview: a multipart charset from the request
+    # (0.13.5, a security release).
+    "starlette>=1.11.2",
+    "httpx2>=2.18.0",
+    "pydantic>=2.14.2",
+    "platformdirs>=4.14.8",
+    "bottle>=0.13.5",
 ]
 
 [project.optional-dependencies]

@@ -327,6 +327,8 @@ def test_the_lock_meets_every_floor_pyproject_sets():
               if (found := re.match(r"([A-Za-z0-9_.-]+)(?:\[[^\]]*\])?>=([0-9.]+)", dep))]
     assert ("pyasn1", "0.6.5") in floors and ("dnspython", "2.9.2") in floors
     assert ("opentelemetry-api", "1.45.2") in floors
+    assert {("starlette", "1.11.2"), ("httpx2", "2.18.0"), ("websockets", "17.4"), ("pydantic", "2.14.2"),
+            ("platformdirs", "4.14.8"), ("bottle", "0.13.5")} <= set(floors)
     assert ("cryptography", "50.0.2") in floors, "what the lock ships, for a source install too"
     locked = {key(name): pin for name, pin in
               re.findall(r"(?m)^([\w.-]+)(?:\[[^\]]*\])?==(\S+) \\$", (PACKAGING / "requirements.lock").read_text())}
