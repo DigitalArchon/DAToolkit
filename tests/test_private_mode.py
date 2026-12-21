@@ -480,9 +480,15 @@ async def test_engine_routes_private_model_sealed_and_logs_attestation(tmp_path,
             await asyncio.sleep(0.01)
         assert engine.attestation["status"] == "verified"
         assert engine.chat[-1]["tier"] == "e2ee" and "runs tinfoilsh" in engine.chat[-1]["sealed"]
+        # the relay's key is X25519: said on the reply's mark, its attestation and every call in the log
+        assert engine.chat[-1]["sealed"].endswith("sealed with X25519 (not post-quantum)")
+        assert engine.chat[-1]["sealing"] == "x25519"
+        assert engine.attestation["sealing"] == "x25519" and engine.attestation["post_quantum"] is False
         assert [p.command for p in engine.queue.items] == ["df -h"]
         log = (engine.case.dir / "events.jsonl").read_text()
         assert "enclave_attested" in log and KEY not in log  # key fingerprint only, never the key
+        calls = [json.loads(line) for line in (engine.case.dir / "requests.jsonl").read_text().splitlines()]
+        assert calls and all(call["sealing"] == "x25519" for call in calls if call["purpose"] == "chat")
     finally:
         await engine.stop()
 

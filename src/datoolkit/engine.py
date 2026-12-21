@@ -4662,7 +4662,7 @@ class Engine:
         self._log_request("compact", model, tier, messages[0]["content"], sent, {
             "content": text, "reasoning": result.reasoning if result else "",
             "finish_reason": result.finish_reason if result else None, "usage": result.usage if result else None},
-            conv_index=start, case=case)
+            conv_index=start, case=case, sealing=getattr(client, "last_sealing", None))
         checks = self._reply_checks(prov, model, tee, [result])
         if not text:
             raise UserError(f"{model} returned no summary. Try again, or remove exchanges instead.")
@@ -5243,7 +5243,8 @@ class Engine:
             self._log_request(purpose, model, tier, messages[0]["content"], messages[logged:], {
                 "content": result.content, "reasoning": result.reasoning,
                 "tool_calls": [{"name": c.name, "arguments": c.arguments} for c in result.tool_calls],
-                "finish_reason": result.finish_reason, "usage": result.usage})
+                "finish_reason": result.finish_reason, "usage": result.usage},
+                sealing=getattr(client, "last_sealing", None))
             logged = len(messages)
             return result
         return complete, under
@@ -5899,6 +5900,8 @@ class Engine:
                     self.log("enclave_attested", **self.attestation)
                     self._changed()
                 entry["sealed"] = att.summary
+                if getattr(att, "sealing", None):
+                    entry["sealing"] = att.sealing      # EHBP's suite: post-quantum or X25519 (llm/tinfoil_v3.py)
             turn: dict = {}
             nudged = promise_nudged = text_only = hyp_continued = text_only_retried = False
             vision = self.vision_status()
@@ -5969,7 +5972,8 @@ class Engine:
                     # presumably, dropped by the route): ask once more with the tools back
                     self._log_request("chat", model, tier, system, sent, {
                         "content": "", "reasoning": entry["reasoning"][round_reasoning:], "tool_calls": [],
-                        "finish_reason": result.finish_reason, "usage": result.usage}, conv_index=start)
+                        "finish_reason": result.finish_reason, "usage": result.usage}, conv_index=start,
+                        sealing=getattr(client, "last_sealing", None))
                     self._req_conv_len = len(self.conv)
                     self.log("text_only_empty")
                     text_only_retried, in_flight = True, None
@@ -5990,7 +5994,8 @@ class Engine:
                 self._log_request("chat", model, tier, system, sent, {
                     "content": result.content, "reasoning": entry["reasoning"][round_reasoning:],
                     "tool_calls": [{"name": c.name, "arguments": c.arguments} for c in result.tool_calls],
-                    "finish_reason": result.finish_reason, "usage": result.usage}, conv_index=start)
+                    "finish_reason": result.finish_reason, "usage": result.usage}, conv_index=start,
+                    sealing=getattr(client, "last_sealing", None))
                 self._req_conv_len = len(self.conv)
                 in_flight = None
                 retry = await self._record_assistant(result, entry, turn)
@@ -6463,11 +6468,14 @@ class Engine:
         return out
 
     def _log_request(self, purpose: str, model: str, tier: str, system: str, messages: list[dict],
-                     response: dict, conv_index: int | None = None, case: Case | None = None) -> None:
+                     response: dict, conv_index: int | None = None, case: Case | None = None,
+                     sealing: str | None = None) -> None:
         """Append one model request to requests.jsonl: the system prompt when it changed, the
         messages sent that were not in the previous logged request, and the full response
         including reasoning and tool calls. This is what the full export is built from.
-        `case`: the case a request outside the chat was made for, which may no longer be open."""
+        `case`: the case a request outside the chat was made for, which may no longer be open.
+        `sealing`: the suite a sealed request went with (llm/tinfoil_v3.py: "x25519", or
+        "mlkem768-x25519", post-quantum), its client's `last_sealing`."""
         case = case or self.case
         if not case:
             return
@@ -6479,6 +6487,8 @@ class Engine:
             self._req_system_sha = sha
         if conv_index is not None:
             rec["conv_index"] = conv_index
+        if sealing:
+            rec["sealing"] = sealing
         rec["messages"] = self.scrub_messages(messages)
         rec["response"] = response
         line = utf8(json.dumps(rec, ensure_ascii=False) + "\n")
@@ -6571,10 +6581,13 @@ class Engine:
         except Exception as e:  # noqa: BLE001
             self._log_request("describe_image", hmodel, htier, prompts.VISION_PROMPT, messages[1:], {"error": shown_error(e)})
             raise UserError(f"The vision helper {hmodel} failed: {shown_error(e)}") from e
-        self._log_request("describe_image", hmodel, htier, prompts.VISION_PROMPT, messages[1:], {"content": text})
+        self._log_request("describe_image", hmodel, htier, prompts.VISION_PROMPT, messages[1:], {"content": text},
+                          sealing=getattr(client, "last_sealing", None))
         marks = await self._tee_marks(hprov, hmodel, tee, self._reply_checks(hprov, hmodel, tee, replies or []),
                                       f"description of {name}")
-        desc = {"model": hmodel, "text": text.strip(), **({"sealed": sealed} if sealed else {}), **marks}
+        suite = getattr(client, "last_sealing", None) if sealed else None
+        desc = {"model": hmodel, "text": text.strip(), **({"sealed": sealed} if sealed else {}),
+                **({"sealing": suite} if suite else {}), **marks}
         self._img_desc[name] = desc
         for e in self.chat:
             if e.get("kind") == "user" and name in (e.get("images") or []):
@@ -6765,13 +6778,16 @@ class Engine:
         tier = self._still_open(case, prov, model)
         case.log("sent_to_ai", purpose=purpose, provider=prov.name, model=model, tier=tier)
         replies: list | None = [] if tee else None
+        client = None
         try:
             await self._key_off_loop(prov)
-            text = await self._complete(self._client(prov, model), prov, model, messages, replies)
+            client = self._client(prov, model)
+            text = await self._complete(client, prov, model, messages, replies)
         except Exception as e:  # noqa: BLE001
             self._log_request(purpose, model, tier, system_prompt, messages[1:], {"error": shown_error(e)}, case=case)
             raise UserError(f"{purpose} request " + (self._overflow_message(prov, model, e) or f"failed: {shown_error(e)}")) from e
-        self._log_request(purpose, model, tier, system_prompt, messages[1:], {"content": text}, case=case)
+        self._log_request(purpose, model, tier, system_prompt, messages[1:], {"content": text}, case=case,
+                          sealing=getattr(client, "last_sealing", None))
         marks = await self._tee_marks(prov, model, tee, self._reply_checks(prov, model, tee, replies or []),
                                       purpose.replace("_", " "), case)
         path = case.dir / filename
@@ -6921,14 +6937,17 @@ class Engine:
         tier = self._still_open(case, prov, model)
         case.log("sent_to_ai", purpose="second_opinion", provider=prov.name, model=model, tier=tier, num=num, auto=auto)
         replies: list | None = [] if tee else None
+        client = None
         try:
             await self._key_off_loop(prov)
-            text = await self._complete(self._client(prov, model), prov, model, messages, replies)
+            client = self._client(prov, model)
+            text = await self._complete(client, prov, model, messages, replies)
         except Exception as e:  # noqa: BLE001
             self._log_request("second_opinion", model, tier, prompts.REVIEW_PROMPT, messages[1:], {"error": shown_error(e)},
                               case=case)
             raise UserError(f"Review request failed: {shown_error(e)}") from e
-        self._log_request("second_opinion", model, tier, prompts.REVIEW_PROMPT, messages[1:], {"content": text}, case=case)
+        self._log_request("second_opinion", model, tier, prompts.REVIEW_PROMPT, messages[1:], {"content": text}, case=case,
+                          sealing=getattr(client, "last_sealing", None))
         marks = await self._tee_marks(prov, model, tee, self._reply_checks(prov, model, tee, replies or []),
                                       f"second opinion on #{num}", case)
         out = {"num": num, "model": model, "tier": tier, "different_model": different, "text": text.strip(),

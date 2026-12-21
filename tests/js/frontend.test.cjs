@@ -2447,9 +2447,15 @@ test("Chutes' attestation reads partial with what it costs, and Tinfoil's names 
   assert.equal(chutes.text, "🔐 E2EE attested (Chutes) (partial)");
   assert.equal(chutes.cls, "warn");
   assert.match(chutes.title, /^Partial privacy\. Sealed on this computer.*The workload holding the key unmeasured/s);
-  const tinfoil = app.call("attestLabel", { status: "verified", service: "tinfoil", what: "Attested: Tinfoil's router enclave", summary: "s", hpke_key_sha256: "ab" });
-  assert.equal(tinfoil.text, "🔐 attested, Tinfoil");
-  assert.match(tinfoil.title, /^Highest privacy\. Attested: Tinfoil's router enclave/);
+  const tinfoil = app.call("attestLabel", { status: "verified", service: "tinfoil", what: "Attested: Tinfoil's router enclave",
+    summary: "s; sealed with ML-KEM-768 with X25519 (post-quantum)", hpke_key_sha256: "ab", sealing: "mlkem768-x25519" });
+  assert.equal(tinfoil.text, "🔐 attested, Tinfoil · post-quantum");
+  assert.match(tinfoil.title, /^Highest privacy\. Attested: Tinfoil's router enclave.*post-quantum/s);
+  // sealed to an X25519 key: said as such, Tinfoil's or NanoGPT's relay's
+  assert.equal(app.call("attestLabel", { status: "verified", service: "tinfoil", summary: "s", sealing: "x25519" }).text,
+    "🔐 attested, Tinfoil · X25519 only");
+  assert.equal(app.call("attestLabel", { status: "verified", service: "nanogpt-private", summary: "s", sealing: "x25519" }).text,
+    "🔐 attested · X25519 only");
 });
 
 test("the privacy level is shown on the top bar, in the model picker and on each reply", async () => {

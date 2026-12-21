@@ -810,6 +810,12 @@ function teeSigners(att) {
     `Reply-signing key${keys.length > 1 ? "s" : ""}`;
   return `\n${what}: ${keys.join(", ")}`;
 }
+// The suite a sealed request goes with (llm/tinfoil_v3.py), as the attestation says it: Tinfoil's V3
+// hpke-pq key, ML-KEM-768 with X25519, or an X25519 key (NanoGPT's relay's).
+const POST_QUANTUM = "mlkem768-x25519";
+function suiteWords(att) {
+  return att.sealing === POST_QUANTUM || att.post_quantum ? "post-quantum" : "X25519 only";
+}
 function attestLabel(att) {
   if (!att) return null;
   const tee = att.kind === "tee";
@@ -824,7 +830,8 @@ function attestLabel(att) {
         + (att.costs?.length ? `\n\n${att.costs.join("\n\n")}` : "") };
   }
   if (att.service === "tinfoil") {
-    return { text: att.latest_release ? "🔐 attested, Tinfoil (older release)" : "🔐 attested, Tinfoil", cls: "ok",
+    // Tinfoil's V3 attestation, checked on this computer: no "latest release" is looked up
+    return { text: `🔐 attested, Tinfoil · ${suiteWords(att)}`, cls: "ok",
       title: `Highest privacy. ${att.what || att.summary}\n${att.summary}\nKey sha256: ${(att.hpke_key_sha256 || "").slice(0, 16)}…` };
   }
   if (tee) {
@@ -835,7 +842,7 @@ function attestLabel(att) {
         // what each shortfall costs (llm/tee.py SHORTFALL_COSTS): every one has its words
         + (att.costs?.length ? `\n\n${att.costs.join("\n\n")}` : "") };
   }
-  return { text: att.latest_release ? "🔐 attested (older release)" : "🔐 attested", cls: "ok",
+  return { text: `${att.latest_release ? "🔐 attested (older release)" : "🔐 attested"} · ${suiteWords(att)}`, cls: "ok",
     title: `End-to-end encrypted to an attested enclave.\n${att.summary}\nKey sha256: ${(att.hpke_key_sha256 || "").slice(0, 16)}…` };
 }
 
@@ -1113,7 +1120,7 @@ function renderEntry(e, live = false, parts = null) {
       box.append(strip);
       for (const [name, d] of Object.entries(e.image_notes || {})) {
         box.append(h("details", {}, h("summary", { title: d.sealed ? `End-to-end encrypted: ${d.sealed}` : "" },
-          `👁 ${name} as described by ${d.model} for the chat model${d.sealed ? " · 🔐" : ""}`, d.tee_attested ? [" ", teeMark(d)] : null),
+          `👁 ${name} as described by ${d.model} for the chat model${d.sealed ? ` · 🔐${d.sealing === POST_QUANTUM ? " post-quantum" : ""}` : ""}`, d.tee_attested ? [" ", teeMark(d)] : null),
           h("pre", {}, d.text)));
       }
     }
@@ -1126,7 +1133,9 @@ function renderEntry(e, live = false, parts = null) {
     e.served_by ? h("span", { class: "small warn", title: `${e.model} declined part of this request, so Anthropic had ${e.served_by} answer it (the refusal fallback).` }, ` answered by ${e.served_by}`) : null,
     e.route ? h("span", { class: `route-badge ${e.route.met === false ? "bad" : e.route.met ? "ok" : ""}`, title: `Route: ${e.route.label}.${e.route.why ? `\n${e.route.why}` : ""}` },
       e.route.met === false ? "⚠ route not followed" : "⚡ routed") : null,
-    e.sealed ? h("span", { class: "sealed", title: e.sealed }, "🔐 end-to-end encrypted") : null,
+    // its suite where it was recorded (from Dec 2026): post-quantum said beside the mark, any in its tooltip
+    e.sealed ? h("span", { class: "sealed", title: e.sealed },
+      `🔐 end-to-end encrypted${e.sealing === POST_QUANTUM ? ", post-quantum" : ""}`) : null,
     e.tee_attested ? teeBadge(e) : null,
     !e.streaming && e.text ? h("button", { type: "button", class: "small ghost copy", title: "Copy this message (Markdown)",
       onclick: () => guarded(async () => { await clipWrite(e.text); toast("Message copied.", "ok", 2000); }) }, "Copy") : null);

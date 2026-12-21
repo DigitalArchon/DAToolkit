@@ -53,6 +53,13 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/jsdom" --ignore-scripts --no-audit --no-fund jsdom@31.0.1
           echo "NODE_PATH=$RUNNER_TEMP/jsdom/node_modules" >> "$GITHUB_ENV"
 
+      # Tinfoil's V3 verifier, tinfoil 0.16.1 in a folder of its own, as a source
+      # install makes it: the tests that verify a recorded document run on it.
+      - name: Tinfoil's V3 verifier
+        run: |
+          python tools/install_tinfoil_v3.py --folder "$RUNNER_TEMP/tinfoil-v3"
+          echo "DATOOLKIT_TINFOIL_V3=$RUNNER_TEMP/tinfoil-v3" >> "$GITHUB_ENV"
+
       # With whatever versions pip resolves today: an upstream release that breaks
       # something shows here first. (packaging/test-locked.sh runs the suite on the
       # AppImage's locked packages before a release.)
