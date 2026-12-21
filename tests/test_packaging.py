@@ -292,6 +292,24 @@ def test_every_locked_package_carries_a_hash_and_the_lock_tools_are_named_exactl
         assert re.search(rf"(?m)^{re.escape(pin)}$", wanted) and re.search(rf"(?m)^{re.escape(pin)} ", locked), pin
 
 
+def test_the_appimages_python_is_a_3_12_past_its_security_releases():
+    """The AppImage carries its own CPython (python-build-standalone), and with it the OpenSSL its
+    ssl module links and the Expat its XML parsers do: no host update reaches them. 3.12.16
+    (Oct 2026) distrusts the compromised eMudhra intermediates in ssl itself, takes Expat 2.9.0
+    and closes tarfile's link filter hole; its 20261215 build has OpenSSL 3.5.10. A pin moved
+    back past those fails here. 3.12: the locks are resolved for it, and smoke.py looks in its
+    folders."""
+    pins = dict(re.findall(r'(?m)^(PBS_URL|PBS_SHA256)="([^"]*)"$', (PACKAGING / "pins.sh").read_text()))
+    found = re.fullmatch(r"https://github\.com/astral-sh/python-build-standalone/releases/download/"
+                         r"(\d{8})/cpython-3\.12\.(\d+)%2B(\d{8})-x86_64-unknown-linux-gnu-install_only_stripped\.tar\.gz",
+                         pins["PBS_URL"])
+    assert found, pins["PBS_URL"]
+    release, patch, build = found.groups()
+    assert release == build, "the file is the release's own build"
+    assert int(patch) >= 16 and release >= "20261215"
+    assert re.fullmatch(r"[0-9a-f]{64}", pins["PBS_SHA256"])
+
+
 def test_the_lock_meets_every_floor_pyproject_sets():
     """A relock keeps what the lock already pins, so a floor raised for an advisory (certifi's
     root, brotli's out-of-bounds write, pyasn1's, dnspython's and opentelemetry-api's denials of
