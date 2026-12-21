@@ -102,8 +102,13 @@ sudo apt install python3-venv python3-gi gir1.2-webkit2-4.1   # Debian/Ubuntu/Mi
 git clone https://github.com/DigitalArchon/DAToolkit.git && cd DAToolkit
 python3 -m venv --system-site-packages .venv   # system-site-packages gives access to GTK/WebKit
 .venv/bin/pip install -e .
+.venv/bin/python tools/install_tinfoil_v3.py   # Tinfoil's V3 verifier, for a Tinfoil provider
 .venv/bin/datoolkit
 ```
+
+The second-last line puts Tinfoil's V3 attestation verifier (tinfoil 0.16.1, checked by its hash)
+in a folder of its own in DA Toolkit's data folder; without it a Tinfoil provider sends nothing.
+The AppImage carries its own.
 
 WinRM with Kerberos needs one more step from source (the AppImage includes it): the `kerberos`
 extra, which compiles two packages against MIT Kerberos' headers.

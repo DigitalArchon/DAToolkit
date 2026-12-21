@@ -988,13 +988,21 @@ brief), and says why where it would be used. A Confidential case allows the high
 Local) only, not Chutes' partial.
 
 **Tinfoil direct (preliminary).** Every request to a Tinfoil provider is sealed on this computer
-to the key of Tinfoil's router enclave, attested first from Tinfoil's own attestation service
-(`atc.tinfoil.sh`) by Tinfoil's SDK, the same verifier as NanoGPT's `private/` models: the
-enclave's report must be the release Tinfoil published (Sigstore) and name this provider's host.
+to the key of Tinfoil's router enclave, attested first with Tinfoil's V3 attestation, checked on
+this computer: the document comes from the provider's own host for a fresh random nonce, with no
+key, and Tinfoil's own verifier (tinfoil 0.16.1, in a folder and a process of its own) checks that
+the hardware's report is genuine, that the router runs a release built from its public source
+(Sigstore's record), and that the report binds the keys. The document carries what checking it
+needs, so nothing else is contacted: not GitHub, AMD, Intel or Tinfoil's attestation service.
 The connection is pinned to the TLS key the attestation binds: a server whose key isn't it gets
-not one byte. The attestation is made again every five minutes; the top bar shows
-"🔐 attested, Tinfoil". Tinfoil sees your account, the model, timing, sizes and cost; that the
-router hands your request only to attested model enclaves is its published code.
+not one byte. Requests are sealed **post-quantum** (ML-KEM-768 with X25519) to the document's
+post-quantum key. The attestation is made again every five minutes, or sooner once the deadline
+the document names has passed; the top bar shows "🔐 attested, Tinfoil · post-quantum" (hover
+for the release, the hardware, when it was checked and until when it holds), and each reply's
+mark says "post-quantum". The AppImage carries the verifier; from source, run
+`.venv/bin/python tools/install_tinfoil_v3.py` once (without it a Tinfoil provider sends nothing).
+Tinfoil sees your account, the model, timing, sizes and cost; that the router hands your request
+only to attested model enclaves is its published code.
 
 **Chutes' end-to-end encryption (preliminary).** A Chutes `-TEE` model's request is sealed
 (ML-KEM-768, ChaCha20-Poly1305) to the key of one Chutes instance, a TDX machine run by a
@@ -1102,7 +1110,10 @@ edit. Sovereign cases do neither.
    - A release older than the latest on Tinfoil's GitHub is flagged, not refused.
 2. **Seal.** The whole request body is sealed on this machine to the attested key (EHBP: HPKE
    X25519 + AES-GCM), including the conversation, the tool definitions and a private
-   prompt-cache secret. The reply comes back sealed.
+   prompt-cache secret. The reply comes back sealed, and is taken only once its first sealed
+   piece has opened. The relay's key is X25519, not post-quantum: its attestation (the older
+   format, the only one NanoGPT's relay serves) offers no other, until NanoGPT moves its relay to
+   Tinfoil's V3 attestation.
 3. **Refuse** anything that doesn't fit:
    - a reply that isn't sealed or isn't marked Private Mode, whatever its HTTP status (NanoGPT's
      relay can't read what it carries, but it could answer a request itself, with a redirect);
@@ -1118,12 +1129,13 @@ edit. Sovereign cases do neither.
    attestation quotes is shown the same way, because an error can reach the AI: a research
    run that fails reports its error to it.
 4. **Show and log it.**
-   - The top bar shows **🔐 attested**; hover for the enclave, release and key fingerprint,
-     and click to re-check. A re-check attests the enclave again there and then, whatever
+   - The top bar shows **🔐 attested · X25519 only**; hover for the enclave, release and key
+     fingerprint, and click to re-check. A re-check attests the enclave again there and then, whatever
      attestation is kept; if it fails, none is left in force and nothing is sealed to the
      enclave until one holds.
-   - Replies are marked "end-to-end encrypted".
-   - Each attestation is recorded in the case's `events.jsonl`.
+   - Replies are marked "end-to-end encrypted"; the mark's tooltip says the sealing.
+   - Each attestation is recorded in the case's `events.jsonl`, and each sealed request in
+     `requests.jsonl` with the suite it was sealed with (`"sealing"`).
    - Attestation is redone every five minutes (time the computer spends asleep counts).
 
 NanoGPT retires Private Mode models from time to time, and the enclave (Tinfoil's router,

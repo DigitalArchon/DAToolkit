@@ -42,8 +42,12 @@ Two related rules:
 ```bash
 python3 -m venv --system-site-packages .venv
 .venv/bin/pip install -e ".[dev]"
+.venv/bin/python tools/install_tinfoil_v3.py   # Tinfoil's V3 verifier, in a folder of its own
 .venv/bin/python -m pytest
 ```
+
+The tests that verify a recorded Tinfoil V3 document run on that folder (DA Toolkit's data folder,
+or the one `DATOOLKIT_TINFOIL_V3` names) and are skipped without it.
 
 The core lives in `src/datoolkit/engine.py`; the GUI is `server/` plus `web/`; sessions are in
 `sessions/`, model access in `llm/` and the risk, redaction and injection rules in `safety/`.
