@@ -22,22 +22,22 @@ from fastapi.routing import APIRoute
 from fastapi.staticfiles import StaticFiles
 from starlette.datastructures import Headers
 
-from .. import config
+from .. import config, no_telemetry
 from ..companion import CompanionServer, PairingRefused
-from ..hostenv import host_env
+from ..hostenv import user_env
 from ..llm import providers as providers_mod
 from ..llm.secure_http import loads
 from ..engine import Engine, UserError
 from ..sessions import guac
 
 WEB_DIR = Path(__file__).resolve().parents[1] / "web"
-# FastAPI's own OpenTelemetry (0.142 on), off for both apps: nothing of what the window or the phone
-# asks is traced, measured or logged for anyone. Left to its defaults, FastAPI 0.142 set up exporters
-# from OTEL_EXPORTER_OTLP_* in the environment by itself, and 0.143 on does when
-# FASTAPI_OTEL_AUTO_CONFIGURE=true: with the OpenTelemetry SDK installed, a source install's requests
-# went as spans to that endpoint, over plain http too. Without the SDK (the AppImage) 0.142.0 didn't
-# start the server, and later ones only warn. An older FastAPI keeps the setting unused, in `extra`.
-TELEMETRY_OFF = {"auto_configure": False, "tracing": False, "metrics": False, "logs": False}
+# FastAPI's own OpenTelemetry (0.142 on), off for both apps (no_telemetry.FASTAPI_TELEMETRY_OFF): nothing
+# of what the window or the phone asks is traced, measured or logged for anyone. Left to its defaults,
+# FastAPI 0.142 set up exporters from OTEL_EXPORTER_OTLP_* in the environment by itself, and 0.143 on
+# does when FASTAPI_OTEL_AUTO_CONFIGURE=true: with the OpenTelemetry SDK installed, a source install's
+# requests went as spans to that endpoint, over plain http too. An older FastAPI keeps the setting
+# unused, in `extra`.
+TELEMETRY_OFF = no_telemetry.FASTAPI_TELEMETRY_OFF
 COMPANION_FILES = {"style.css", "companion.js", "icon.svg"}
 # a photo is at most 6 MB (8 MB as base64, see Engine.clean_images) plus its description
 MAX_COMPANION_BODY = 10 * 1024 * 1024
@@ -942,7 +942,8 @@ def create_app(token: str, make_engine: Callable[[Callable[[dict], None]], Engin
     async def open_folder(e: Engine = Depends(auth)):
         if not e.case:          # said, as every action that needs a case says it (until Nov 2026 nothing happened)
             raise UserError("Start a case first.")
-        await asyncio.create_subprocess_exec("xdg-open", str(e.case.dir), env=host_env())
+        # opened for the technician, in their file manager: their environment, not the app's sealed one
+        await asyncio.create_subprocess_exec("xdg-open", str(e.case.dir), env=user_env())
         return {"ok": True}
 
     # ------------------------------------------------------------ WebSockets

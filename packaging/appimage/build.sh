@@ -202,6 +202,20 @@ if md.version("tinfoil") != "0.15.0":
 print(f"V3 verifier: {facts.code_tag} on {facts.hardware}, sealed {suite}")
 V3CHECK
 "$PY" -m pip uninstall -q -y pip                  # nothing is installed at run time
+# No package that exists to send telemetry, in the image's Python or the V3 verifier's folder: the
+# list is no_telemetry.DENIED_DISTRIBUTIONS, read from the commit's own copy of the module (the
+# locks are held to it by tests/test_no_telemetry.py; this holds what was actually installed).
+"$PY" -I - "$W/src/src/datoolkit/no_telemetry.py" "$TINFOIL_V3" <<'PY'
+import importlib.metadata, importlib.util, sys
+spec = importlib.util.spec_from_file_location("no_telemetry", sys.argv[1])
+no_telemetry = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(no_telemetry)
+names = [d.metadata["Name"] for d in importlib.metadata.distributions()]
+names += [d.metadata["Name"] for d in importlib.metadata.distributions(path=[sys.argv[2]])]
+found = no_telemetry.denied(names)
+if found:
+    sys.exit("The AppImage would carry packages that send telemetry: " + ", ".join(found))
+PY
 # gssapi's and krb5's extensions come with python-build-standalone's -g: 30 MB of debug info,
 # stripped as meson strips the others (strip is deterministic)
 find "$W"/AppDir/usr/python/lib/python3.*/site-packages/gssapi "$W"/AppDir/usr/python/lib/python3.*/site-packages/krb5 \

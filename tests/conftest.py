@@ -61,6 +61,18 @@ def dumpable_test_run(monkeypatch):
     monkeypatch.setattr(coredumps, "no_core_dumps", lambda: None)
     # nor is webbrowser.open replaced for the whole run (hostenv.open_url is tested by itself)
     monkeypatch.setattr(hostenv, "browsers_get_the_original_environment", lambda: None)
+    # and no test starts this computer's browser: open_url goes on to webbrowser.open, which tests stand in for
+    monkeypatch.setattr(hostenv, "_launch", lambda argv: False)
+
+
+@pytest.fixture(autouse=True)
+def users_environment_is_this_tests(monkeypatch):
+    """What DA Toolkit opens for the technician gets the environment as it was before the package sealed its
+    own (no_telemetry.user_environment, hostenv.user_env): in a test, the environment as the test sets it. A
+    test of the kept copy itself sets one of its own (DA Vibe Manager's)."""
+    from datoolkit import no_telemetry
+
+    monkeypatch.setattr(no_telemetry, "_BEFORE", None)
 
 
 @pytest.fixture(autouse=True)

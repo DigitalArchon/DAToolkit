@@ -19,7 +19,8 @@ the sections named below are the manual's.
 - **What never leaves**: your API keys and passwords (except to the service each is for),
   command output you don't send, the unredacted original of a photo, the case files on disk,
   and anything at all over plain `http://` to a machine outside your own network. DA Toolkit
-  has no telemetry, no crash reports and no update check.
+  has no telemetry, no crash reports and no update check, and nothing in its environment can
+  switch one on (see [No telemetry](#no-telemetry)).
 - **Case sensitivity decides which models may see a case**: Open cases any model, Confidential
   cases only models with the highest privacy (NanoGPT's `private/`, Tinfoil's) or local ones,
   Sovereign cases only local ones. A case's sensitivity can only be raised.
@@ -160,10 +161,46 @@ The phone companion listens on your local network only while you have it started
 
 ### What DA Toolkit never contacts
 
-No analytics, telemetry, crash reporting or update checks. The AI can't fetch a web page: a
+No analytics, telemetry, crash reporting or update checks (see [No telemetry](#no-telemetry)).
+The AI can't fetch a web page: a
 search goes through NanoGPT, a page through the research agent and NanoGPT's scraper, and a link
 in a reply opens in your browser only when you click it. DA Toolkit never downloads the guacd
 container image itself; you pull it once, and it runs exactly the pinned image.
+
+## No telemetry
+
+DA Toolkit sends nothing about itself, how you use it, your computer or its errors to anyone: no
+usage statistics, no crash or error reports, no tracing or metrics, and nothing that libraries it
+uses would send on their own. The requests you do make (to your AI provider, a search, an
+attestation's checks) go with a fixed `User-Agent: DAToolkit` and without the headers with which
+the OpenAI SDK and others describe your computer: its operating system, processor and Python, and
+their versions.
+
+- **Nothing can turn it on.** As it starts, before anything else, DA Toolkit takes out of its
+  environment every variable that could switch telemetry on (`OTEL_*`, `FASTAPI_OTEL_*`,
+  `SENTRY_*`, `LOGFIRE_*`, `DD_*`, `NEW_RELIC_*`, `CLAUDE_CODE_ENABLE_TELEMETRY`,
+  `ANTHROPIC_OPEN_TELEMETRY_*`, a `NODE_OPTIONS` or `PYTHONPATH` that loads a tracer, and
+  `SSLKEYLOGFILE`, with which TLS libraries write down the keys that open their encrypted
+  traffic), and sets the off switches libraries and programs honour (`OTEL_SDK_DISABLED`,
+  `DO_NOT_TRACK`, `DISABLE_TELEMETRY`, `DISABLE_ERROR_REPORTING` and others). Every program it
+  starts for its work inherits that: a local session's shell and the commands you run in it,
+  `ssh`, the WinRM console, the askpass bridge and the guacd container. OpenTelemetry, which
+  FastAPI uses, is held to its no-op parts, and FastAPI's own telemetry is off.
+- **What it opens for you keeps your settings.** Your browser on a link and your file manager on
+  a case's folder are given your environment as it was when DA Toolkit started, an `OTEL_*`
+  setting of yours for your own tools included: DA Toolkit only opens them for you.
+- **It refuses to run with telemetry code in it.** If something on your computer loads telemetry
+  code into every Python program (a `sitecustomize`, a `.pth` file, `PYTHONPATH`), DA Toolkit
+  doesn't start, and says what it found.
+- **None is shipped.** No package that exists to send telemetry is in the AppImage, in its Python
+  or in the Tinfoil verifier's folder: the build stops if one is.
+- **You can check.** `DAToolkit-*.AppImage --check-telemetry` (or `datoolkit --check-telemetry`
+  from source) says whether anything could send telemetry, and what.
+
+What DA Toolkit does contact without you asking each time is in
+[Every service DA Toolkit contacts](#every-service-da-toolkit-contacts): each provider's model
+list, and the checks of a private, Tinfoil, Chutes `-TEE` or TEE model
+([Attestation services](#attestation-services)).
 
 ## Network rules
 

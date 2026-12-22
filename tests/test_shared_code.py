@@ -3,7 +3,8 @@ Toolkit's llm/ holds the canonical tee.py, private_mode.py, dcap.py, nras.py, et
 tinfoil_direct.py (DA Vibe Manager's and DA Private Coder's tests hold theirs to these); sdk_guard.py's
 canonical copy is SealedLore's providers/sdk_guard.py, and this one may differ from it only in its imports
 and its docstrings' paths; tinfoil_v3.py's is SealedLore's too, and this one may differ from it only in its
-module docstring (it imports the standard library alone, and is run by path as a process of its own). A
+module docstring (it imports the standard library alone, and is run by path as a process of its own);
+no_telemetry.py's is SealedLore's no_telemetry.py, and this one is that file byte for byte. A
 drift is a failing test here, not a finding of the next review: a change is made in the canonical copy
 first, then copied. Skipped where SealedLore's repository isn't beside this one."""
 
@@ -57,6 +58,13 @@ def without_module_docstring(path: Path) -> list[str]:
     if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant) and isinstance(first.value.value, str):
         dropped = set(range(first.lineno, (first.end_lineno or first.lineno) + 1))
     return [line for number, line in enumerate(text.splitlines(), 1) if number not in dropped]
+
+
+@pytest.mark.skipif(not SEALEDLORE.is_dir(), reason="SealedLore's repository isn't beside this one")
+def test_no_telemetry_is_sealedlores_copy_byte_for_byte():
+    ours = (HERE.parent / "no_telemetry.py").read_bytes()
+    theirs = (SEALEDLORE.parent / "no_telemetry.py").read_bytes()
+    assert ours == theirs, "no_telemetry.py has drifted from SealedLore's copy (change theirs first, then copy it)"
 
 
 @pytest.mark.skipif(not SEALEDLORE.is_dir(), reason="SealedLore's repository isn't beside this one")

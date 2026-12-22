@@ -15,7 +15,8 @@ Ported from SealedLore (providers/http.py), where the verifier comes from:
   counted as decoded. JSON from outside is read by `loads`, nested no deeper than MAX_NESTING.
 - **Nothing describes this computer or the software** (the user's rule for every DA app, Dec 2026:
   no telemetry of any kind): every request the app makes calls its client `USER_AGENT`, the same on
-  every computer, and none carries the SDKs' X-Stainless-* headers (`without_fingerprints`).
+  every computer, and none carries the SDKs' X-Stainless-* headers (`without_fingerprints`, with
+  no_telemetry.strip_fingerprints).
 """
 
 from __future__ import annotations
@@ -26,6 +27,7 @@ from urllib.parse import urlparse
 
 import httpx
 
+from .. import no_telemetry
 from . import netguard
 
 LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1", "[::1]"}
@@ -49,20 +51,12 @@ MAX_NESTING = 200
 # the processor, Python and their versions, the retry count). The modules DA Vibe Manager and DA
 # Private Coder copy name it as this module's USER_AGENT; each app gives it its own name.
 USER_AGENT = "DAToolkit"
-# The SDKs' headers that describe the computer and the software (Stainless-built: openai, anthropic)
-FINGERPRINT_PREFIX = "x-stainless-"
-
-
-def strip_fingerprints(headers) -> None:
-    """Take every X-Stainless-* header off `headers` (httpx's or httpx2's) and give it USER_AGENT."""
-    for name in [n for n in headers.keys() if n.lower().startswith(FINGERPRINT_PREFIX)]:
-        del headers[name]
-    headers["User-Agent"] = USER_AGENT
 
 
 class _NoFingerprints:
     """A client's transport, sending each request without the headers that describe this computer or
-    the software (`strip_fingerprints`), on a copy of the request: the client's own is left as it was,
+    the software (no_telemetry.strip_fingerprints: the SDKs' X-Stainless-*, Google's client header) and
+    with USER_AGENT, on a copy of the request: the client's own is left as it was,
     for what reads it back once it is sent (the OpenAI SDK reads its X-Stainless-Raw-Response there:
     DA Vibe Manager's, Dec 2026). httpx's and httpx2's transports alike, sync and async."""
 
@@ -71,7 +65,7 @@ class _NoFingerprints:
 
     def _wire(self, request):
         headers = type(request.headers)(request.headers)
-        strip_fingerprints(headers)
+        no_telemetry.strip_fingerprints(headers, USER_AGENT)
         return type(request)(request.method, request.url, headers=headers, stream=request.stream,
                              extensions=request.extensions)
 

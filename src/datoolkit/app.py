@@ -334,6 +334,22 @@ def _gvariant_text(text: str) -> str:
     return f"'{escaped}'"
 
 
+def check_telemetry() -> list[str]:
+    """--check-telemetry: what, if anything, could send telemetry from DA Toolkit as it starts
+    (no_telemetry.problems, once the server's modules are loaded, OpenTelemetry's API with them), said to
+    the technician: [] for nothing (DA Vibe Manager's)."""
+    from . import no_telemetry
+    from .server import app as _server         # noqa: F401 - FastAPI and what it loads, as the app runs with them
+
+    found = no_telemetry.problems()
+    if found:
+        print("DA Toolkit could send telemetry:", *(f"- {p}" for p in found), sep="\n")
+    else:
+        print("DA Toolkit sends no telemetry: no switch for it is set, every off switch is, no telemetry code is "
+              "loaded, and OpenTelemetry's providers are its no-op ones.")
+    return found
+
+
 def tell_desktop(summary: str, body: str = "") -> None:
     """`summary` as a desktop notification, for whoever opened DA Toolkit from the menu, who has no terminal to read
     it in: until Nov 2026 a start that failed ("didn't start within 30 seconds") said so on stderr alone, and the
@@ -439,7 +455,11 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--no-open", action="store_true",
                     help="with the browser: only print the URL (for opening it yourself)")
     ap.add_argument("--port", type=int, default=0, help="port to listen on (default: random)")
+    ap.add_argument("--check-telemetry", action="store_true",
+                    help="say whether anything here could send telemetry, then exit (docs/security-and-privacy.md)")
     args = ap.parse_args(argv)
+    if args.check_telemetry:
+        raise SystemExit(1 if check_telemetry() else 0)
     if args.window and args.no_open:
         # --no-open prints the address for a browser; until Nov 2026 it won over --window without a word
         ap.error("--no-open goes with the browser (it prints the address to open): leave out --window")

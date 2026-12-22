@@ -2,11 +2,20 @@
 the file manager). When DAToolkit runs from an AppImage, the AppImage runtime adds variables
 describing its own mount; they mean nothing to those programs, and another AppImage started
 from a DAToolkit terminal would misread them, so they are left out. So is what the AppImage's
-AppRun sets for DAToolkit's own TLS (see _set_by_apprun)."""
+AppRun sets for DAToolkit's own TLS (see _set_by_apprun).
+
+Two environments (no_telemetry.py): a program that is part of DA Toolkit's work (a session's
+shell, ssh, the WinRM console, the askpass helper, the guacd container, a helper) gets the
+sealed one, as no_telemetry.seal() left this process's (`host_env`); a program DA Toolkit only
+opens for the technician (their browser on a link, a folder in their file manager) gets theirs
+as it was before the seal (`user_env`), their own settings, an OTEL_ one of theirs included."""
 
 from __future__ import annotations
 
 import os
+import shlex
+import shutil
+import subprocess
 import threading
 
 # AppRun's list of what it set (see _set_by_apprun) is the AppImage's own, like the runtime's variables
@@ -56,13 +65,48 @@ def _set(values: dict[str, str | None]) -> None:
             os.environ[name] = value
 
 
+def _launch(argv: list[str]) -> bool:
+    """`argv` (the technician's browser) started on its own, given their environment as it was (user_env),
+    and never waited for: whether it could be started."""
+    try:
+        subprocess.Popen(argv, env=user_env(), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True)
+    except OSError:
+        return False
+    return True
+
+
+def _browsers(url: str) -> list[list[str]]:
+    """What opens `url` in the technician's browser without waiting on anything: each of BROWSER's
+    commands (as webbrowser reads it: %s for the address, else it goes last), then xdg-open, as their
+    environment was (DA Vibe Manager's)."""
+    env = user_env()
+    found = []
+    for entry in (env.get("BROWSER") or "").split(os.pathsep):
+        try:
+            parts = shlex.split(entry)
+        except ValueError:
+            continue
+        if parts and shutil.which(parts[0], path=env.get("PATH")):
+            found.append([a.replace("%s", url) for a in parts] if any("%s" in a for a in parts) else [*parts, url])
+    opener = shutil.which("xdg-open", path=env.get("PATH"))
+    if opener:
+        found.append([opener, url])
+    return found
+
+
 def open_url(url: str, new: int = 0, autoraise: bool = True) -> bool:
-    """webbrowser.open, the browser it starts given the environment as it was before DA Toolkit changed
-    it for itself (set_for_self: GTK_USE_PORTAL=0, which the portal's refusal of an undumpable process
-    asks for): webbrowser hands a browser the process's own environment, so it opened its file dialogs
-    without the portal the desktop asked for, wherever the window's links were opened (the cross-app
-    standard, Nov 2026; DA Vibe Manager's hostenv.open_url). Put back for the call alone, under a lock,
-    and set again after: GTK reads GTK_USE_PORTAL once, when it first needs a dialog."""
+    """The technician's browser on `url`, given their environment as it was: before DA Toolkit sealed its
+    own (no_telemetry.py: user_env) and changed it for itself (set_for_self: GTK_USE_PORTAL=0, which the
+    portal's refusal of an undumpable process asks for). It is started on its own (BROWSER's command, else
+    xdg-open: _browsers), never waited for. Only where neither is there is it webbrowser.open, the
+    environment as DA Toolkit found it put back for the call alone, under a lock, and set again after (GTK
+    reads GTK_USE_PORTAL once, when it first needs a dialog). (The cross-app standard, Nov 2026; DA Vibe
+    Manager's hostenv.open_url.)"""
+    if not str(url).startswith("-"):            # (never an option of the program's)
+        for argv in _browsers(str(url)):
+            if _launch(argv):
+                return True
     import webbrowser
 
     real = webbrowser.open if webbrowser.open is not open_url else _REAL_OPEN
@@ -118,8 +162,24 @@ def _set_by_apprun(env) -> set[str]:
 
 
 def host_env(**extra: str) -> dict[str, str]:
-    dropped = set(APPIMAGE_VARS) | _set_by_apprun(os.environ)
-    env = {k: v for k, v in os.environ.items() if k not in dropped}
+    """The environment for a program that is part of DA Toolkit's work (a session's shell, ssh, the WinRM
+    console, the askpass helper, the guacd container): this process's, as no_telemetry.seal() left it (no
+    switch for telemetry, every off switch set), without the AppImage's own."""
+    return _as_it_was(os.environ, extra)
+
+
+def user_env(**extra: str) -> dict[str, str]:
+    """The environment for a program DA Toolkit only opens for the technician (their browser, a folder in
+    their file manager): theirs as it was before DA Toolkit sealed its own (no_telemetry.user_environment),
+    so their own settings, an OTEL_ one of theirs included, stay theirs; without the AppImage's own."""
+    from . import no_telemetry
+
+    return _as_it_was(no_telemetry.user_environment(), extra)
+
+
+def _as_it_was(base, extra: dict[str, str]) -> dict[str, str]:
+    dropped = set(APPIMAGE_VARS) | _set_by_apprun(base)
+    env = {k: v for k, v in base.items() if k not in dropped}
     for name, value in ORIGINAL.items():
         if value is None:
             env.pop(name, None)

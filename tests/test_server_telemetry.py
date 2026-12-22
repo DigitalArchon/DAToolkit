@@ -1,14 +1,16 @@
-"""FastAPI's own OpenTelemetry stays off, whatever the environment asks of it (server/app.py,
-TELEMETRY_OFF)."""
+"""FastAPI's own OpenTelemetry stays off, whatever the environment asks of it (server/app.py, TELEMETRY_OFF:
+no_telemetry.FASTAPI_TELEMETRY_OFF)."""
 
 import pytest
 from starlette.testclient import TestClient
 
+from datoolkit.no_telemetry import FASTAPI_TELEMETRY_OFF
 from datoolkit.server.app import TELEMETRY_OFF, create_app
 
 
 def _providers() -> tuple[str, str, str]:
-    """The kinds of OpenTelemetry's three global providers: proxies until something sets one up."""
+    """The kinds of OpenTelemetry's three global providers: the API's no-op ones, as no_telemetry.seal() pins
+    them when the package is imported (proxies before that)."""
     from opentelemetry import _logs, metrics, trace
 
     return (type(trace.get_tracer_provider()).__name__, type(metrics.get_meter_provider()).__name__,
@@ -27,7 +29,7 @@ def test_the_servers_set_up_no_telemetry_when_the_environment_asks_for_it(tmp_pa
         monkeypatch.setenv(name, value)
     monkeypatch.delenv("OTEL_SDK_DISABLED", raising=False)
     before = _providers()
-    assert all(kind.lstrip("_").startswith("Proxy") for kind in before), before
+    assert all(kind.lstrip("_").startswith(("Proxy", "NoOp")) for kind in before), before
 
     def make(emit):
         from datoolkit.config import Config
@@ -39,6 +41,7 @@ def test_the_servers_set_up_no_telemetry_when_the_environment_asks_for_it(tmp_pa
         assert client.get("/api/state", headers={"X-Token": "tok"}).status_code == 200
         assert client.get("/api/state").status_code == 403
     assert _providers() == before
+    assert TELEMETRY_OFF is FASTAPI_TELEMETRY_OFF and set(TELEMETRY_OFF.values()) == {False}
     for each in (app, app.state.companion.app):
         config = getattr(each, "_telemetry", None)          # FastAPI 0.142 and later
         if config is None:
