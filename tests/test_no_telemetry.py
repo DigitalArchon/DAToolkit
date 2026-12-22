@@ -442,6 +442,11 @@ FAKE_OTEL = {
     "opentelemetry/sdk/_logs/__init__.py": "from .._made import Made\nclass LoggerProvider(Made): pass\n",
     "opentelemetry/sdk/_logs/export/__init__.py":
         "from ..._made import Made\nclass BatchLogRecordProcessor(Made): pass\n",
+    # where OpenTelemetry 1.46 and later keep the logs SDK and exporter, and FastAPI 0.168 looks for them once the
+    # API has opentelemetry.logs: with the older places alone, FastAPI found no exporter and set none up
+    "opentelemetry/sdk/logs/__init__.py": "from .._made import Made\nclass LoggerProvider(Made): pass\n",
+    "opentelemetry/sdk/logs/export/__init__.py":
+        "from ..._made import Made\nclass BatchLogRecordProcessor(Made): pass\n",
     "opentelemetry/exporter/__init__.py": "",
     "opentelemetry/exporter/otlp/__init__.py": "",
     "opentelemetry/exporter/otlp/proto/__init__.py": "",
@@ -451,6 +456,8 @@ FAKE_OTEL = {
     "opentelemetry/exporter/otlp/proto/http/metric_exporter/__init__.py":
         "from opentelemetry.sdk._made import Made\nclass OTLPMetricExporter(Made): pass\n",
     "opentelemetry/exporter/otlp/proto/http/_log_exporter/__init__.py":
+        "from opentelemetry.sdk._made import Made\nclass OTLPLogExporter(Made): pass\n",
+    "opentelemetry/exporter/otlp/proto/http/log_exporter/__init__.py":
         "from opentelemetry.sdk._made import Made\nclass OTLPLogExporter(Made): pass\n",
     "fake_otel-1.0.dist-info/METADATA": "Metadata-Version: 2.1\nName: fake-otel\nVersion: 1.0\n",
     "fake_otel-1.0.dist-info/entry_points.txt": (
