@@ -5,6 +5,50 @@ with it on [GitHub](https://github.com/DigitalArchon/DAToolkit/releases), where 
 AppImage's SHA-256 are; every AppImage can be rebuilt from its tag, byte for byte
 ([packaging/README.md](packaging/README.md)).
 
+## 1.0.0rc2 (22 December 2026)
+
+The second release candidate for DA Toolkit 1.0. Tinfoil's own models are now checked with Tinfoil's new attestation and sealed with post-quantum encryption; the telemetry of the libraries DA Toolkit uses is switched off, and it refuses to start with known telemetry code loaded into it; the WinRM console takes a long paste or a large tool transfer whole, in a moment; and Python and the libraries the AppImage ships are brought up to date, with their security fixes. Please report anything that doesn't work as it should before 1.0.
+
+### Tinfoil (preliminary)
+
+- **Tinfoil's models are checked with Tinfoil's V3 attestation and sealed post-quantum.** With a Tinfoil provider, the attestation document now comes from the provider's own host, for a fresh random nonce and with no key, and Tinfoil's own verifier (tinfoil 0.16.1, in a folder and a process of its own) checks it on this computer: the hardware's report, the router's release against its public source, and the keys the report binds. The document carries what checking it needs, so nothing else is contacted for it: not GitHub, AMD, Intel or Tinfoil's attestation service. Requests are sealed with ML-KEM-768 and X25519, so a recording of them can't be opened later by a quantum computer. The attestation is made again every five minutes, or sooner when the document says so. The top bar and each reply's mark say "post-quantum". The AppImage carries the verifier; from source, run `.venv/bin/python tools/install_tinfoil_v3.py` once.
+
+### NanoGPT's private models
+
+- **Unchanged until NanoGPT moves.** NanoGPT's `private/` models still go through NanoGPT's relay, attested as before; they move to Tinfoil's V3 attestation when NanoGPT's relay does.
+- **The library that seals them is tinfoil-ehbp 0.8.0**: a reply whose first part can't be opened is refused before anything of it is shown.
+- **NanoGPT's Private Mode client 0.2.35** is the one DA Toolkit now holds itself to: DeepSeek V4.1 Flash 1214 is sent the high and max reasoning levels as they are.
+
+### No telemetry
+
+- **The libraries' telemetry is switched off.** DA Toolkit contains no telemetry, analytics or crash reporting of its own. As it starts, it now takes out of its environment the variables known to switch on the telemetry of the libraries it uses (OpenTelemetry's, FastAPI's, Sentry's and others, and one that would have TLS keys written to a file), and sets the off switches libraries and programs honour; what it starts for its work (a local session's shell, ssh, the WinRM console, the guacd container) inherits that. FastAPI's own telemetry is off. Your browser and file manager, which DA Toolkit only opens for you, keep your own settings.
+- **It refuses to start with known telemetry code loaded into it.** If something on your computer loads known telemetry code into every Python program, DA Toolkit doesn't start, and says what it found. The AppImage's build checks that no known reporting package ships in it.
+- **Its requests don't describe your computer.** Every request DA Toolkit makes now says `User-Agent: DAToolkit` and nothing more. The OpenAI and Anthropic libraries, Tinfoil's verifier and others named themselves and their versions, and the OpenAI and Anthropic libraries added your operating system, processor and Python version (their `X-Stainless-*` headers).
+- **`--check-telemetry`** (`DAToolkit-1.0.0rc2-x86_64.AppImage --check-telemetry`, or `datoolkit --check-telemetry`) reports what it can see in this copy of DA Toolkit, as it runs, that could send telemetry. It can't prove that nothing else on the computer reports.
+
+### WinRM
+
+- **The console takes a long paste whole.** In the AppImage, a long line pasted into a WinRM session took longer the longer it was (12 seconds for 16,000 characters, minutes for 50,000), and a tool transfer through Queue → Run, which is sent as long lines, didn't finish at 300 KB. The console now reads its own lines: a 410,000-character paste is taken in a fraction of a second, and a 3.9 MB tool transfer takes about three seconds. Typed lines edit as before (arrows, Home and End, history, Ctrl+W, Ctrl+U, Ctrl+K), and Ctrl+C and closing the session end it as promptly.
+- **pypsrp 0.10.0 and pyspnego 0.13.0**, the WinRM libraries. Negotiate now insists on its integrity check, which catches a downgrade, and NTLM on keys of at least 128 bits. A pinned certificate still holds on every connection, including the new one pypsrp makes when the server asks it to authenticate again.
+
+### Updates to what it ships
+
+- **Python 3.12.16** in the AppImage (python-build-standalone 20261215, with OpenSSL 3.5.10).
+- **Security fixes:**
+  - starlette 1.11.2 (GHSA-g2cf-gvmv-xqv6, GHSA-r9ph-x68w-rx5r, GHSA-c375-xmjr-3hg8, and one that affects Windows only; none was reachable in DA Toolkit);
+  - httpx2 and httpcore2 2.18.1 (GHSA-9333-m6rv-gmq9, GHSA-5r6f-m46c-mphm, GHSA-3w8q-h8jv-vvhw);
+  - websockets 17.4 (GHSA-6m5v-9gmr-5665);
+  - pydantic 2.14.4 (GHSA-qpmf-fgh3-ff25, GHSA-3r8g-cqwr-jr29);
+  - platformdirs 4.16.0 (sixteen advisories);
+  - bottle 0.13.5;
+  - dnspython 2.9.2 (GHSA-vvf4-9x63-8xvv);
+  - opentelemetry-api 1.45.3 (GHSA-mf5v-w3w3-f6cg).
+- **Fix-only releases** of annotated-doc, charset-normalizer, click, decorator, email-validator, idna, typing-inspection and PyGObject.
+
+### Also
+
+- **Your browser is opened as a program of yours**: by BROWSER's command, else xdg-open, with your own environment. Where there is neither, no browser is started, and the address printed in the terminal is the one to open by hand.
+
 ## 1.0.0rc1 (19 December 2026)
 
 The first release candidate for DA Toolkit 1.0: DA Toolkit is no longer beta software. This release keeps a case's last change when its folder is slow to answer, so another DA Toolkit can't undo it either; an older DA Toolkit no longer saves over what a newer one saved; whatever of a case's folder DA Toolkit waits on now has a limit; and the libraries it ships are brought up to date, urllib3's security fixes among them. Please report anything that doesn't work as it should before 1.0.
