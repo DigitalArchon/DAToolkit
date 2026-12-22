@@ -188,7 +188,10 @@ their versions.
   FastAPI uses, is held to its no-op parts, and FastAPI's own telemetry is off.
 - **What it opens for you keeps your settings.** Your browser on a link and your file manager on
   a case's folder are given your environment as it was when DA Toolkit started, an `OTEL_*`
-  setting of yours for your own tools included: DA Toolkit only opens them for you.
+  setting of yours for your own tools included: DA Toolkit only opens them for you. A local
+  session's shell is not one of them: the AI proposes commands into it and the case records
+  them, so it is DA Toolkit's own work, and it gets the sealed environment, without your own
+  telemetry settings.
 - **It refuses to run with telemetry code in it.** If something on your computer loads telemetry
   code into every Python program (a `sitecustomize`, a `.pth` file, `PYTHONPATH`), DA Toolkit
   doesn't start, and says what it found.
