@@ -37,12 +37,15 @@ async def drained(engine):
 
 
 def gated_complete(engine, reply: str, sent: list | None = None):
-    """engine._complete held until the returned event is set."""
+    """engine._complete held until the returned event is set; its `entered` is set once a request
+    has reached it: the work under test is under way, not only started."""
     gate = asyncio.Event()
+    gate.entered = asyncio.Event()
 
     async def complete(client, prov, model, messages, replies=None):
         if sent is not None:
             sent.append((model, messages))
+        gate.entered.set()
         await gate.wait()
         return reply
     engine._complete = complete
@@ -59,7 +62,7 @@ async def test_a_write_up_that_finishes_after_a_case_switch_is_saved_in_its_own_
     case_a = engine.case
     gate = gated_complete(engine, "RUNBOOK OF A")
     task = asyncio.create_task(engine.distill_runbook())
-    await asyncio.sleep(0.05)
+    await asyncio.wait_for(gate.entered.wait(), 10)
     engine.new_case("Case B", "open")          # the technician closed the dialog and moved on
     case_b = engine.case
     gate.set()
@@ -87,6 +90,9 @@ async def test_a_second_opinion_that_finishes_after_a_case_switch_is_logged_in_i
     engine.send("apply the fix")
     await wait_turn(engine)
     assert engine.queue.get(1).review["status"] == "checking"
+    # the review has reached its model, not only started: one the switch comes before stops there,
+    # "The case changed before the review ran", and logs nothing
+    await asyncio.wait_for(gate.entered.wait(), 10)
     engine.new_case("Case B", "open")
     case_b = engine.case
     gate.set()
