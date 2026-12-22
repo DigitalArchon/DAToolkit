@@ -336,18 +336,21 @@ def _gvariant_text(text: str) -> str:
 
 
 def check_telemetry() -> list[str]:
-    """--check-telemetry: what, if anything, could send telemetry from DA Toolkit as it starts
+    """--check-telemetry: what, if anything, this copy of DA Toolkit could send telemetry with as it starts
     (no_telemetry.problems, once the server's modules are loaded, OpenTelemetry's API with them), said to
-    the technician: [] for nothing (DA Vibe Manager's)."""
+    the technician: [] for nothing found. It sees only this copy as it runs, and says so: not what else
+    on the computer may report (DA Vibe Manager's)."""
     from . import no_telemetry
     from .server import app as _server         # noqa: F401 - FastAPI and what it loads, as the app runs with them
 
     found = no_telemetry.problems()
     if found:
-        print("DA Toolkit could send telemetry:", *(f"- {p}" for p in found), sep="\n")
+        print("DA Toolkit found what could send telemetry:", *(f"- {p}" for p in found),
+              "This checks only this copy of DA Toolkit as it runs.", sep="\n")
     else:
-        print("DA Toolkit sends no telemetry: no switch for it is set, every off switch is, no telemetry code is "
-              "loaded, and OpenTelemetry's providers are its no-op ones.")
+        print("DA Toolkit found nothing that would send telemetry: no switch for it is set, every off switch is, "
+              "no known telemetry code is loaded, and OpenTelemetry's providers are its no-op ones. This checks "
+              "only this copy of DA Toolkit as it runs.")
     return found
 
 
@@ -457,7 +460,8 @@ def main(argv: list[str] | None = None) -> None:
                     help="with the browser: only print the URL (for opening it yourself)")
     ap.add_argument("--port", type=int, default=0, help="port to listen on (default: random)")
     ap.add_argument("--check-telemetry", action="store_true",
-                    help="say whether anything here could send telemetry, then exit (docs/security-and-privacy.md)")
+                    help="report what this copy, as it runs, could send telemetry with, then exit "
+                         "(docs/security-and-privacy.md)")
     args = ap.parse_args(argv)
     if args.check_telemetry:
         raise SystemExit(1 if check_telemetry() else 0)

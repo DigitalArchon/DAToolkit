@@ -204,7 +204,8 @@ def test_sentry_set_up_before_it_is_refused_and_sentry_merely_there_is_not(tmp_p
     if set_up:
         assert out.returncode == 1 and "sentry_sdk (set up)" in out.stderr, out.stderr
     else:
-        assert out.returncode == 0 and "sends no telemetry" in out.stdout, out.stdout + out.stderr
+        assert out.returncode == 0 and "found nothing that would send telemetry" in out.stdout, \
+            out.stdout + out.stderr
 
 
 def test_the_check_says_nothing_is_wrong_in_a_hostile_environment_once_sealed(tmp_path):
@@ -212,7 +213,10 @@ def test_the_check_says_nothing_is_wrong_in_a_hostile_environment_once_sealed(tm
     first) and every off switch set."""
     out = _source_run(tmp_path, "", "--check-telemetry",
                       extra={k: v for k, v in HOSTILE.items() if k != "PYTHONPATH"})
-    assert out.returncode == 0 and "DA Toolkit sends no telemetry" in out.stdout, out.stdout + out.stderr
+    assert out.returncode == 0 and "DA Toolkit found nothing that would send telemetry" in out.stdout, \
+        out.stdout + out.stderr
+    # what it found, and how far it sees: this copy as it runs, not what else on the computer may report
+    assert "This checks only this copy of DA Toolkit as it runs." in out.stdout
 
 
 # ---------------------------------------------------------------- what loads code, or reports a crash
@@ -585,7 +589,8 @@ def test_da_toolkit_in_an_environment_that_asks_for_telemetry_sends_none(tmp_pat
         assert proc.wait(20) == 0, "".join(said)
         check = subprocess.run([sys.executable, "-m", "datoolkit", "--check-telemetry"], env=env, cwd=tmp_path,
                                capture_output=True, text=True, timeout=60)
-        assert check.returncode == 0 and "DA Toolkit sends no telemetry" in check.stdout, check.stdout + check.stderr
+        assert check.returncode == 0 and "DA Toolkit found nothing that would send telemetry" in check.stdout, \
+            check.stdout + check.stderr
     finally:
         if proc.poll() is None:
             proc.kill()

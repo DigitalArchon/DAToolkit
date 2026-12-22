@@ -29,8 +29,9 @@ refused, saying which to leave out). `--port 48500` has the app listen on a port
 instead of a free one picked at each start; it is on 127.0.0.1 either way. `datoolkit --version`
 prints which DA Toolkit this is, as the bottom of **Settings → General** shows it, and each case's
 audit log records the version that started it and each that opened it: say it in a bug report.
-`datoolkit --check-telemetry` says whether anything on this computer could make DA Toolkit send
-telemetry, and what (see [No telemetry](docs/security-and-privacy.md#no-telemetry)).
+`datoolkit --check-telemetry` reports what it can see in a running copy of DA Toolkit that could
+send telemetry; it can't prove that nothing else on the computer reports (see
+[No telemetry](docs/security-and-privacy.md#no-telemetry)).
 The browser is
 opened on a one-time code, not
 the app's token, since what a browser is opened with is on its command line for every user of
