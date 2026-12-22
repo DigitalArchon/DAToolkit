@@ -210,11 +210,17 @@ class LineReader:
             self._write("\x1b[?2004h")                     # bracketed paste: a paste comes marked
             return self._edit(prompt)
         finally:
+            # the mode is put back whatever writing to the terminal does: a write that failed (the output's
+            # side has gone) left the terminal raw, with no echo and no line editing, for what used it next
             try:
                 self._write("\x1b[?2004l")
-                termios.tcsetattr(self.fd_in, termios.TCSADRAIN, saved)
-            except (EOFError, OSError, termios.error):     # the terminal has gone: nothing to put back
+            except (EOFError, OSError):                    # the terminal has gone: nothing more to say to it
                 pass
+            finally:
+                try:
+                    termios.tcsetattr(self.fd_in, termios.TCSADRAIN, saved)
+                except (OSError, termios.error):           # nor anything to put back
+                    pass
 
     def _write(self, text: str) -> None:
         data = text.encode("utf-8", "replace")
@@ -283,6 +289,11 @@ class LineReader:
                     self._pending = self._pending[found.end():]
                     return found.group()
                 if len(self._pending) > 1 and self._pending[1] not in "[O":
+                    if self._pending[1] < " " or self._pending[1] == "\x7f":
+                        # Esc, then a control key (Ctrl+C, Enter, another Esc): the escape alone is dropped and
+                        # the key is read as itself (taken together, as Alt and a key, Ctrl+C was lost)
+                        self._pending = self._pending[1:]
+                        return "\x1b"
                     taken, self._pending = self._pending[:2], self._pending[2:]
                     return taken                           # Alt and a key: nothing here
                 if len(self._pending) < 64:
@@ -336,8 +347,13 @@ class LineReader:
         return line
 
     def _edit(self, prompt: str) -> str:
-        self._text, self._pos, self._row, self._prompt = "", 0, 0, prompt
-        self._write(prompt)
+        # the cursor's place counts from this line's prompt: its width, and its rows if it is wider than the
+        # terminal (counted from where the previous line ended, and without the prompt, a line that reached the
+        # last column was drawn again a row off, over what was above it)
+        self._text, self._pos, self._prompt = "", 0, prompt
+        columns, self._end = self._columns(), _width(prompt)
+        self._write(prompt + ("\r\n" if self._end and self._end % columns == 0 else ""))
+        self._row = self._end // columns
         browsing, kept = len(self.history), ""
         while True:
             if self._in_paste:

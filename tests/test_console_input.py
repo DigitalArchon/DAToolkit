@@ -190,3 +190,124 @@ def test_the_console_reads_its_lines_itself_not_with_readline():
     source = (Path(__file__).resolve().parents[1] / "src" / "datoolkit" / "sessions" / "psrp_console.py").read_text()
     assert "import readline" not in source and "input(" not in source
     assert "_reader.read_line(prompt)" in source
+
+
+def test_escape_then_ctrl_c_still_gives_the_line_up(console):
+    """Esc, then Ctrl+C: the two were taken for Alt and a key, together, and dropped, so the interrupt was lost
+    and the line went on. The escape alone is dropped now, and Ctrl+C gives the line up, whether the two come in
+    one read or the Esc on its own first."""
+    console.send("half" + "\x1b" + "\x03")
+    assert console.until(1) == [["interrupt"]], console.said()
+    console.send("more" + "\x1b")
+    console.until(1, 0.3)
+    console.send("\x03")
+    assert console.until(2) == [["interrupt"], ["interrupt"]], console.said()
+    console.send("next\r")
+    assert lines(console.until(3)) == ["next"]
+
+
+class Screen:
+    """A terminal's screen as it shows what is written to it: characters wrap at the last column (the wrap waits
+    for the next character, as xterm's does), CR, LF, cursor up and right (CSI A, C), clear to the end (CSI J);
+    other sequences are taken as nothing."""
+
+    def __init__(self, columns: int, rows: int = 30) -> None:
+        self.columns, self.grid = columns, [[" "] * columns for _ in range(rows)]
+        self.row = self.col = 0
+        self.wrap = False
+
+    def feed(self, data: str) -> None:
+        import re
+
+        i = 0
+        while i < len(data):
+            found = re.match(r"\x1b\[\??([0-9;]*)([A-Za-z~])", data[i:])
+            if found:
+                count = int(found.group(1) or 1) if found.group(1).isdigit() else 1
+                kind = found.group(2)
+                if kind == "A":
+                    self.row, self.wrap = max(0, self.row - count), False
+                elif kind == "C":
+                    self.col, self.wrap = min(self.columns - 1, self.col + count), False
+                elif kind == "J":
+                    self.grid[self.row][self.col:] = [" "] * (self.columns - self.col)
+                    for below in self.grid[self.row + 1:]:
+                        below[:] = [" "] * self.columns
+                i += found.end()
+                continue
+            ch = data[i]
+            if ch == "\r":
+                self.col, self.wrap = 0, False
+            elif ch == "\n":
+                self.row += 1
+            elif ch >= " ":
+                if self.wrap:
+                    self.row, self.col, self.wrap = self.row + 1, 0, False
+                self.grid[self.row][self.col] = ch
+                if self.col == self.columns - 1:
+                    self.wrap = True
+                else:
+                    self.col += 1
+            i += 1
+
+    def rows(self) -> list[str]:
+        shown = ["".join(row).rstrip() for row in self.grid]
+        while shown and not shown[-1]:
+            shown.pop()
+        return shown
+
+
+def _typed_on(columns: int, steps: list[tuple[str, str]]) -> tuple[list[str], Screen]:
+    """A LineReader on a terminal `columns` wide, given each (prompt, keys) in turn: the lines it took, and the
+    screen as its output left it."""
+    import tty
+
+    from datoolkit.sessions.psrp_console import LineReader
+
+    master, slave = os.openpty()
+    try:
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 30, columns, 0, 0))
+        tty.setraw(slave)                     # the keys reach the reader as typed, never echoed by the terminal
+        reader, screen, taken = LineReader(slave, slave), Screen(columns), []
+        os.set_blocking(master, False)
+        for prompt, keys in steps:
+            os.write(master, keys.encode())
+            taken.append(reader.read_line(prompt))
+            try:
+                screen.feed(os.read(master, 1 << 16).decode())
+            except BlockingIOError:
+                pass
+        return taken, screen
+    finally:
+        os.close(master)
+        os.close(slave)
+
+
+def test_a_line_that_wraps_is_drawn_again_in_its_place():
+    """The cursor's row was counted without the prompt, and from where the previous line ended: a line that
+    reached the last column, then was edited, was drawn again a row off, over what was above it."""
+    prompt = "PS C:\\> "                                                    # 8 columns
+    taken, screen = _typed_on(20, [(prompt, "a" * 12 + "bbbbb" + LEFT + "X" + "\r")])
+    assert taken == ["a" * 12 + "bbbbXb"]
+    assert screen.rows() == [prompt + "a" * 12, "bbbbXb"], screen.rows()
+    taken, screen = _typed_on(20, [("PS> ", "c" * 30 + "\r"), ("PS> ", "ab" + LEFT + "X" + "\r")])
+    assert taken == ["c" * 30, "aXb"]
+    assert screen.rows() == ["PS> " + "c" * 16, "c" * 14, "PS> aXb"], screen.rows()
+
+
+def test_the_terminal_is_put_back_even_when_its_last_write_fails(tmp_path):
+    """Writing the closing sequence to a terminal that has gone raised, and the terminal's mode was then never
+    put back: it stayed raw, with no echo and no line editing, for whatever used it next."""
+    from datoolkit.sessions.psrp_console import LineReader
+
+    master, slave = os.openpty()
+    gone_r, gone_w = os.pipe()
+    os.close(gone_r)                                                      # the output's other side has gone
+    try:
+        before = termios.tcgetattr(slave)
+        with pytest.raises(EOFError):
+            LineReader(slave, gone_w).read_line("PS> ")
+        assert termios.tcgetattr(slave) == before
+    finally:
+        for fd in (master, slave, gone_w):
+            os.close(fd)
