@@ -28,9 +28,10 @@ def browser_opener(port: int, launches: Launches):
     """What opens the default browser on the app: on a one-time code (server.app.Launches), never the
     token, since what a browser is opened with is on its command line, which every user of this computer
     can read (/proc/<pid>/cmdline). (DA Vibe Manager's app.py, 41f957d, Nov 2026.)"""
-    def open_in_browser() -> None:
-        # the browser started with the environment as it was (hostenv.open_url): not this app's GTK_USE_PORTAL=0
-        hostenv.open_url(f"http://127.0.0.1:{port}/#c={launches.new()}")
+    def open_in_browser() -> bool:
+        # the browser started with the environment as it was (hostenv.open_url): not this app's GTK_USE_PORTAL=0;
+        # whether one could be (the address to open by hand is printed either way)
+        return hostenv.open_url(f"http://127.0.0.1:{port}/#c={launches.new()}")
     return open_in_browser
 
 

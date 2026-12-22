@@ -15,6 +15,7 @@ import pytest
 
 from datoolkit import coredumps
 from datoolkit.hostenv import browsers_get_the_original_environment as REAL_BROWSERS
+from datoolkit.hostenv import _launch as REAL_LAUNCH
 
 SRC = str(Path(__file__).resolve().parents[1] / "src")
 linux_only = pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux's prctl and /proc")
@@ -185,8 +186,6 @@ def test_the_window_asks_gtk_for_its_own_dialogs_where_the_portal_would_refuse_i
 
 
 def test_gtk_is_told_before_it_starts_and_a_browser_opened_instead_isnt(monkeypatch):
-    import webbrowser
-
     import uvicorn
 
     from datoolkit import app, hostenv
@@ -199,7 +198,13 @@ def test_gtk_is_told_before_it_starts_and_a_browser_opened_instead_isnt(monkeypa
         seen["as_gtk_starts"] = os.environ.get("GTK_USE_PORTAL")
         return "There is no graphical display."
     monkeypatch.setattr(app, "window_problem", no_window)
-    monkeypatch.setattr(webbrowser, "open", lambda url, *a: seen.setdefault("browser", os.environ.get("GTK_USE_PORTAL")))
+
+    class Popen:                       # the browser, as hostenv.open_url starts it
+        def __init__(self, argv, env=None, **kw):
+            seen.setdefault("browser", env.get("GTK_USE_PORTAL"))
+    monkeypatch.setattr(hostenv.subprocess, "Popen", Popen)
+    monkeypatch.setattr(hostenv, "_browsers", lambda url: [["xdg-open", url]])
+    monkeypatch.setattr(hostenv, "_launch", REAL_LAUNCH)
 
     class Server:                      # starts, and is done at once
         def __init__(self, config):
@@ -213,25 +218,37 @@ def test_gtk_is_told_before_it_starts_and_a_browser_opened_instead_isnt(monkeypa
 
 
 def test_the_browser_the_app_starts_gets_the_desktops_portal_choice(monkeypatch):
-    """The app sets GTK_USE_PORTAL=0 for itself alone (the portal refuses an undumpable process);
-    a browser webbrowser starts, for the app or for a link clicked in the window (pywebview opens it
-    with webbrowser.open), gets what the desktop asked for, and the app keeps its own after."""
+    """The app sets GTK_USE_PORTAL=0 for itself alone (the portal refuses an undumpable process); a browser
+    it starts, for the app or for a link clicked in the window (pywebview opens it with webbrowser.open), is
+    started with the technician's own environment (hostenv.user_env), where what the desktop asked for
+    stands, and this process's 0 is never touched. One that can't be started is said so (False)."""
     import webbrowser
 
     from datoolkit import app, hostenv
 
     monkeypatch.setattr(hostenv, "ORIGINAL", {})
-    monkeypatch.setattr(hostenv, "_REAL_OPEN", None)
+    monkeypatch.setattr(webbrowser, "open", webbrowser.open)              # put back as it is, after the test
     monkeypatch.setenv("GTK_USE_PORTAL", "1")
     seen = []
-    monkeypatch.setattr(webbrowser, "open", lambda url, new=0, autoraise=True: seen.append(
-        (url, os.environ.get("GTK_USE_PORTAL"))) or True)
+
+    class Popen:
+        def __init__(self, argv, env=None, **kw):
+            seen.append((argv[-1], env.get("GTK_USE_PORTAL")))
+    monkeypatch.setattr(hostenv.subprocess, "Popen", Popen)
+    monkeypatch.setattr(hostenv, "_browsers", lambda url: [["xdg-open", url]])
+    monkeypatch.setattr(hostenv, "_launch", REAL_LAUNCH)                  # the real one: the test run's is a stub
     app.own_dialogs()
     REAL_BROWSERS()                     # the real one: the test run's is a stub (conftest)
     assert webbrowser.open is hostenv.open_url
-    webbrowser.open("https://example.test/", 2, True)       # as pywebview opens a link
-    app.browser_opener(9, type("L", (), {"new": lambda self: "code"})())()
+    assert webbrowser.open("https://example.test/", 2, True)               # as pywebview opens a link
+    assert app.browser_opener(9, type("L", (), {"new": lambda self: "code"})())() is True
     assert seen == [("https://example.test/", "1"), ("http://127.0.0.1:9/#c=code", "1")]
+    assert os.environ["GTK_USE_PORTAL"] == "0"
+
+    def fails(argv, **kw):
+        raise OSError("no browser")
+    monkeypatch.setattr(hostenv.subprocess, "Popen", fails)
+    assert hostenv.open_url("http://127.0.0.1:1/") is False
     assert os.environ["GTK_USE_PORTAL"] == "0"
     hostenv.put_back("GTK_USE_PORTAL")
 

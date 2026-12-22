@@ -168,18 +168,18 @@ async def test_bad_requests_get_a_400_and_a_refused_settings_save_changes_nothin
 def test_the_browser_is_opened_on_a_one_time_code_never_the_token(monkeypatch, capsys):
     """A browser's command line shows every user of this computer what it was opened with: it was the
     token (?t=…), which gave them terminal access for as long as the app ran. (DA Vibe Manager's test.)"""
-    import webbrowser
-
     import uvicorn
 
+    from datoolkit import hostenv
     from datoolkit.app import browser_opener
     from datoolkit.server.app import Launches
 
     opened, launches = [], Launches()
-    # as webbrowser.open is called (hostenv.open_url hands it new and autoraise too)
-    monkeypatch.setattr(webbrowser, "open", lambda url, *args: opened.append(url))
-    browser_opener(8123, launches)()
-    browser_opener(8123, launches)()                     # a second launch: a code of its own
+    # as hostenv.open_url starts the technician's browser (BROWSER's command, or xdg-open)
+    monkeypatch.setattr(hostenv, "_browsers", lambda url: [["xdg-open", url]])
+    monkeypatch.setattr(hostenv, "_launch", lambda argv: opened.append(argv[-1]) or True)
+    assert browser_opener(8123, launches)()
+    assert browser_opener(8123, launches)()             # a second launch: a code of its own
     assert all(u.startswith("http://127.0.0.1:8123/#c=") and "t=" not in u for u in opened)
     first, second = (u.split("#c=")[1] for u in opened)
     assert first != second and launches.take(second) and launches.take(first)

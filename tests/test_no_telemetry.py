@@ -343,6 +343,40 @@ def test_a_link_opens_in_the_technicians_browser_with_their_environment(tmp_path
     assert theirs["OTEL_EXPORTER_OTLP_ENDPOINT"] == "http://theirs.example:4318" and theirs["DO_NOT_TRACK"] == "0"
 
 
+
+def test_nothing_writes_to_the_environment_after_the_seal_on_the_way_to_a_browser(monkeypatch):
+    """After seal(), os.environ is never changed again: a setenv while another thread (the server, a session's
+    reader, the engine's workers) reads the environment can crash the process. Where no browser could be started,
+    open_url put the environment as DA Toolkit found it back for webbrowser.open, and set its own again after. Every
+    write to the environment goes through putenv or unsetenv: both refuse here while the browser-mode opener and
+    open_url run, with a browser to start and with none, with the desktop's portal choice to put back (as on a
+    desktop that asks for the portal, own_dialogs). DA Private Coder's 0edd1f4."""
+    import webbrowser
+    from unittest import mock
+
+    from datoolkit import app
+    from datoolkit.server.app import Launches
+
+    monkeypatch.setitem(hostenv.ORIGINAL, "GTK_USE_PORTAL", "1")        # the desktop's 1; this process's own 0
+    monkeypatch.setenv("GTK_USE_PORTAL", "0")
+    monkeypatch.setattr(webbrowser, "open", lambda *a, **k: True)       # never this computer's own browser
+    writes = []
+
+    def refused(*args):
+        writes.append(args)
+        raise AssertionError(f"the environment written to: {args}")
+    for found in (True, False):                                          # a browser started; none to start
+        monkeypatch.setattr(hostenv, "_browsers", lambda url, found=found: [["xdg-open", url]] if found else [])
+        monkeypatch.setattr(hostenv, "_launch", lambda argv: True)
+        with mock.patch.object(os, "putenv", refused), mock.patch.object(os, "unsetenv", refused):
+            app.browser_opener(8123, Launches())()
+            assert hostenv.open_url("http://127.0.0.1:1/") is found
+    assert writes == [] and os.environ["GTK_USE_PORTAL"] == "0"
+    # and the sentinel works: a write in its place is caught
+    with mock.patch.object(os, "putenv", refused), pytest.raises(AssertionError, match="written to"):
+        os.environ["SOME_NAME"] = "x"
+    os.environ.pop("SOME_NAME", None)
+
 # ---------------------------------------------------------------- what is shipped
 
 @pytest.mark.parametrize("lock", sorted((ROOT / "packaging" / "appimage").glob("*.lock")), ids=lambda p: p.name)

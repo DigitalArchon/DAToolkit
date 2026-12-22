@@ -16,7 +16,6 @@ import os
 import shlex
 import shutil
 import subprocess
-import threading
 
 # AppRun's list of what it set (see _set_by_apprun) is the AppImage's own, like the runtime's variables
 APPRUN_SET = "DATOOLKIT_APPRUN_SET"
@@ -52,19 +51,6 @@ def put_back(name: str) -> None:
         os.environ[name] = value
 
 
-# webbrowser.open as it was, once browsers_get_the_original_environment put open_url in its place
-_REAL_OPEN = None
-_BROWSER_LOCK = threading.Lock()
-
-
-def _set(values: dict[str, str | None]) -> None:
-    for name, value in values.items():
-        if value is None:
-            os.environ.pop(name, None)
-        else:
-            os.environ[name] = value
-
-
 def _launch(argv: list[str]) -> bool:
     """`argv` (the technician's browser) started on its own, given their environment as it was (user_env),
     and never waited for: whether it could be started."""
@@ -96,38 +82,28 @@ def _browsers(url: str) -> list[list[str]]:
 
 
 def open_url(url: str, new: int = 0, autoraise: bool = True) -> bool:
-    """The technician's browser on `url`, given their environment as it was: before DA Toolkit sealed its
-    own (no_telemetry.py: user_env) and changed it for itself (set_for_self: GTK_USE_PORTAL=0, which the
-    portal's refusal of an undumpable process asks for). It is started on its own (BROWSER's command, else
-    xdg-open: _browsers), never waited for. Only where neither is there is it webbrowser.open, the
-    environment as DA Toolkit found it put back for the call alone, under a lock, and set again after (GTK
-    reads GTK_USE_PORTAL once, when it first needs a dialog). (The cross-app standard, Nov 2026; DA Vibe
-    Manager's hostenv.open_url.)"""
-    if not str(url).startswith("-"):            # (never an option of the program's)
-        for argv in _browsers(str(url)):
-            if _launch(argv):
-                return True
-    import webbrowser
-
-    real = webbrowser.open if webbrowser.open is not open_url else _REAL_OPEN
-    with _BROWSER_LOCK:
-        mine = {name: os.environ.get(name) for name in ORIGINAL}
-        _set(ORIGINAL)
-        try:
-            return real(url, new, autoraise)
-        finally:
-            _set(mine)
+    """The technician's browser on `url`, started as a program of theirs: BROWSER's command, else xdg-open
+    (_browsers), with their environment as it was (user_env: before DA Toolkit sealed its own, an OTEL_
+    setting of theirs included, and what set_for_self changed for this process as it was, GTK_USE_PORTAL
+    above all), on its own and never waited for. Whether one could be started: where there is none,
+    nothing is (the browser mode has printed the address to open by hand). Until Dec 2026, where neither
+    was there, webbrowser.open was called with the environment as DA Toolkit found it put back into this
+    process's for the call: os.environ changed under the server's and the sessions' threads, and a setenv
+    while another thread reads the environment can crash the process. After no_telemetry.seal() nothing
+    here writes to os.environ (DA Private Coder's 0edd1f4). `new` and `autoraise` are webbrowser.open's,
+    which this stands in for (browsers_get_the_original_environment)."""
+    if str(url).startswith("-"):                # never an option of the opener's
+        return False
+    return any(_launch(argv) for argv in _browsers(str(url)))
 
 
 def browsers_get_the_original_environment() -> None:
     """Every webbrowser.open of this process (and open_new, open_new_tab, which call it) through
     open_url: the window's own (pywebview opens a link the technician clicks with it) as well as the
     app's."""
-    global _REAL_OPEN
     import webbrowser
 
-    if _REAL_OPEN is None and webbrowser.open is not open_url:
-        _REAL_OPEN = webbrowser.open
+    if webbrowser.open is not open_url:
         webbrowser.open = open_url
 
 
