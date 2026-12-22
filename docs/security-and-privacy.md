@@ -19,8 +19,8 @@ the sections named below are the manual's.
 - **What never leaves**: your API keys and passwords (except to the service each is for),
   command output you don't send, the unredacted original of a photo, the case files on disk,
   and anything at all over plain `http://` to a machine outside your own network. DA Toolkit
-  has no telemetry, analytics, crash reporting or update check of its own, and it switches off
-  the telemetry of the libraries it uses (see [No telemetry](#no-telemetry)).
+  has no telemetry, analytics, crash reporting or update check of its own, has never sent any,
+  and keeps the reporting built into the libraries it uses off (see [No telemetry](#no-telemetry)).
 - **Case sensitivity decides which models may see a case**: Open cases any model, Confidential
   cases only models with the highest privacy (NanoGPT's `private/`, Tinfoil's) or local ones,
   Sovereign cases only local ones. A case's sensitivity can only be raised.
@@ -170,13 +170,15 @@ container image itself; you pull it once, and it runs exactly the pinned image.
 
 ## No telemetry
 
-DA Toolkit contains no telemetry, analytics or crash reporting of its own. It switches off the
-telemetry mechanisms of the libraries it uses, removes identifying headers from its requests,
+DA Toolkit contains no telemetry, analytics or crash reporting of its own, and has never sent any.
+Some of the libraries it uses have reporting built in, which stays off unless something outside
+DA Toolkit switches it on, and DA Toolkit never does. It closes the known ways to, removes
+identifying headers from its requests,
 refuses to start when known telemetry code was loaded into it first, and its build checks that no
 known reporting package ships. `--check-telemetry` reports what it can see in a running copy; it
 can't prove that nothing else on the computer reports.
 
-- **The libraries' telemetry is switched off.** As it starts, before anything else, DA Toolkit
+- **The settings that could switch it on are taken out.** As it starts, before anything else, DA Toolkit
   takes out of its environment the variables known to switch telemetry on (`OTEL_*`,
   `FASTAPI_OTEL_*`, `SENTRY_*`, `LOGFIRE_*`, `DD_*`, `NEW_RELIC_*`, `CLAUDE_CODE_ENABLE_TELEMETRY`,
   `ANTHROPIC_OPEN_TELEMETRY_*`, a `NODE_OPTIONS` or `PYTHONPATH` that loads a known tracer, and
