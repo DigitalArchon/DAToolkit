@@ -1836,9 +1836,10 @@ class Engine:
                              record: tuple) -> tuple[str, tee_mod.TeeUpstream | None, bool]:
         """Was this reply the attested enclave's, as received? Checked off the event loop (it waits
         for a receipt): "verified": its record was signed by the enclave's key, for the exact bytes
-        this app got (or those and the price nano-gpt takes out), its receipt (where read) holding;
+        this app got (or those and the price nano-gpt takes out), its receipt holding;
         "signed": signed, the bytes not comparable (a model whose replies nano-gpt rebuilds); "failed";
-        "unchecked": no record could be read, or its text not told from another; "unsigned": the provider signs none (Chutes,
+        "unchecked": no record could be read, or none with a receipt, or its text not told from
+        another; "unsigned": the provider signs none (Chutes,
         unless RedPill's gateway answered instead and named its receipt: llm/tee.py signs). A
         failed one has its model, `key`, attested again before its next request (_tee_guard). A
         reply that named no id and no receipt has no record to be looked up by: it is unchecked
@@ -1882,8 +1883,8 @@ class Engine:
         worst of them, so a reply that failed, or couldn't be checked, is never hidden by the
         others; anything that is no mark at all counts as unchecked. "tee_receipt", beside
         "verified" or "signed": whether every reply's receipt was read under the attested keys
-        and held. A model attested itself is verified without one, and its mark's tooltip then
-        says none was read (web/app.js teeBadge): until Nov 2026 it said one was, either way.
+        and held, as it was for each since Dec 30 2026; a mark saved before may say otherwise, and
+        its tooltip then says none was read (web/app.js teeBadge).
         "tee_upstream": who ran them, where Settings asks (_tee_upstream_of)."""
         marks = {mark if mark in TEE_OUTCOMES else "unchecked" for mark, *_ in found} or {"unchecked"}
         result = next(o for o in TEE_OUTCOMES if o in marks)

@@ -1263,8 +1263,10 @@ app of the author's that attests TEE models, and tested against a real attestati
    hashed as it comes. Since December 2026 NanoGPT takes one thing out of each reply of a model
    RedPill serves, after it was signed: the price RedPill charged. DA Toolkit works that price
    out, asking nobody, and puts it back in the bytes that came. A price that gives them the
-   signed hash proves that nothing else was changed, since the hash covers every byte; where
-   none of them does, the check fails. RedPill's signed receipt, which comes with it, is
+   signed hash proves that nothing else was changed, since the hash covers every byte. A
+   reply changed in any other way never reads as verified: the check fails, or, where not every
+   price could be tried in three seconds (most replies but the shortest), it reads as not
+   verified. RedPill's signed receipt, which comes with it, is
    checked too (Ed25519, under the keys kept at attestation, for the same request and reply,
    its upstream verified, and served after DA Toolkit sent the request: a receipt the gateway
    says it served earlier, or after the check, is another exchange's handed back, with five
