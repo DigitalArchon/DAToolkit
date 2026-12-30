@@ -5,6 +5,21 @@ with it on [GitHub](https://github.com/DigitalArchon/DAToolkit/releases), where 
 AppImage's SHA-256 are; every AppImage can be rebuilt from its tag, byte for byte
 ([packaging/README.md](packaging/README.md)).
 
+## 1.0.0rc3 (30 December 2026)
+
+The third release candidate for DA Toolkit 1.0. It brings back Chutes' TEE models, stops calling honest TEE replies through NanoGPT changed, and stops asking again for a private reply NanoGPT refused, which could pause private models on a whole account. If you use private or TEE models, please update. Please report anything that doesn't work as it should before 1.0.
+
+### What you may need to do
+
+- **If a provider profile of yours names `private/deepseek-v4-1-flash`**, choose `private/deepseek-v4-1-flash-1214` in its place: the old name can be answered by the new model, which NanoGPT then refuses. DA Toolkit doesn't change models you have chosen.
+
+### Private and attested models
+
+- **Chutes' TEE models work again.** Chutes changed the form of the one-time tokens each request needs, and no release before this one accepts them: every request to a Chutes TEE model failed.
+- **Honest `TEE/` replies through NanoGPT read "verified" again.** Since December 2026 NanoGPT takes the price RedPill charged out of each reply after it is signed, so DA Toolkit marked every one "check failed" and attested the model again each time. It now works that price out on this computer, asking nobody, and puts it back before comparing. A reply changed in any other way never reads as verified.
+- **"Verified" now always needs a signed receipt.** The receipt is what says when a reply was served and that the machine it came from was verified. A reply whose record comes without one now reads "not verified", where it could read "verified" before. Marks already saved in a case stay as they were given, and their tooltips say what they show.
+- **A private reply that came from another model than the one you chose isn't asked for again.** NanoGPT refuses such a reply, and after a few it pauses private models on your whole account, for an hour or so when we saw it. DA Toolkit now stops at the first and says what happened.
+
 ## 1.0.0rc2 (22 December 2026)
 
 The second release candidate for DA Toolkit 1.0. Tinfoil's own models are now checked with Tinfoil's new attestation and sealed with post-quantum encryption; DA Toolkit has never sent telemetry, and it now closes the known ways a setting or code from outside could switch on the reporting built into the libraries it uses; the WinRM console takes a long paste or a large tool transfer whole, in a moment; and Python and the libraries the AppImage ships are brought up to date, with their security fixes. Please report anything that doesn't work as it should before 1.0.
