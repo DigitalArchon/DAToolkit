@@ -1,5 +1,6 @@
 import asyncio
 import os
+import re
 import subprocess
 
 import pytest
@@ -271,8 +272,10 @@ async def test_a_session_ends_when_its_shell_exits_though_a_background_job_holds
     try:
         assert sess.child_fd >= 0
         mgr.write("sh1", b"sleep 30 & echo job=$!\n")
-        assert await _until(lambda: b"job=" in sess.backlog and b"\n" in bytes(sess.backlog).split(b"job=")[-1])
-        job = int(bytes(sess.backlog).split(b"job=")[-1].split()[0])
+        # the number itself, not the line as typed: the terminal echoes "job=$!" too, twice on a busy machine
+        printed = re.compile(rb"job=(\d+)\s")
+        assert await _until(lambda: printed.search(bytes(sess.backlog)))
+        job = int(printed.search(bytes(sess.backlog)).group(1))
         mgr.write("sh1", b"echo last words; exit 7\n")
         assert await _until(lambda: sess.exited, 3), "the session is still open, with its shell gone"
         assert await _until(lambda: sess.exit_status == 7 and sess.transcript._file is None)
