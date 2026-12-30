@@ -192,7 +192,12 @@ def test_a_bound_quote_intel_and_nvidia_vouch_for_is_attested_its_receipt_keys_n
     # known to be a gateway.
     assert result.attested == "enclave" and result.headline == "TEE attested"
     assert "Whether that machine runs the model itself" in what_was_attested(result)
-    assert client.verify_reply("req_1") is True
+    # Its reply is signed by the attested key, for the bytes that came: with none to compare, nothing is said.
+    client = client_for(reply=STREAM)
+    client.attest()
+    assert client.verify_reply("req_1", body_hash=streamed()) is True
+    with pytest.raises(ProviderError, match="didn't arrive whole"):
+        client.verify_reply("req_1")
 
 
 def test_a_nonce_merely_echoed_back_is_refused():
@@ -1349,9 +1354,25 @@ async def test_the_stream_keeps_its_receipt_id_and_the_hash_of_every_byte():
         assert (done.id, done.receipt_id, done.tee_route) == ("req_9", "rcpt-7", "r2")
         assert done.body_hash == streamed(STREAM + tail)
         assert "".join(v for k, v in events if k == "text") == "ok" and done.finish_reason == "stop"
+        # the bytes themselves too, for the price nano-gpt takes out to be put back in; in no print of it
+        assert (done.carried.data, done.tee_altered) == (STREAM + tail, False)
+        assert "carried" not in repr(done)
         plain = [e async for e in client.stream("TEE/m", [])]       # not asked for: as the SDK reads it
         assert plain[-1][1].body_hash is None and plain[-1][1].receipt_id is None
+        assert plain[-1][1].carried is None
         assert "".join(v for k, v in plain if k == "text") == "ok"
+        other = [e async for e in client.stream("m", [], receipts=True)]       # a TEE model's alone
+        assert other[-1][1].body_hash == streamed(STREAM + tail) and other[-1][1].carried is None
+
+
+@pytest.mark.parametrize(("said", "altered"), [("sanitized", True), (" Sanitized", True), ("exact", False),
+                                               ("", False), (None, False)])
+async def test_the_stream_keeps_whether_nano_gpt_says_it_changed_it(said, altered):
+    headers = {"Content-Type": "text/event-stream", **({"X-NanoGPT-TEE-Response": said} if said is not None else {})}
+    transport = httpx.MockTransport(lambda r: httpx.Response(200, content=STREAM, headers=headers))
+    async with httpx.AsyncClient(transport=transport) as http:
+        events = [e async for e in LLMClient("https://x.test/v1", "k", http).stream("TEE/m", [], receipts=True)]
+    assert events[-1][1].tee_altered is altered
 
 
 def test_a_receipt_served_outside_its_requests_own_time_fails():
@@ -1398,8 +1419,10 @@ async def test_a_stream_is_dated_by_when_its_request_went_and_its_receipt_held_t
         after = time.time()
     done = events[-1][1]
     assert done.sent_at is not None and before <= done.sent_at <= after
-    rid, receipt_id, body_hash, route, sent_at = Engine._reply_record(done)
+    rid, receipt_id, body_hash, route, sent_at, altered, carried = Engine._reply_record(done)
     assert (rid, receipt_id, body_hash, sent_at) == ("req_9", "rcpt-1", streamed(), done.sent_at)
+    # and the bytes themselves, the record's alone from then on
+    assert (altered, carried.data, done.carried) == (False, STREAM, None)
 
     def client_for_receipt(served_at: int) -> TeeClient:
         client = TeeClient("https://nano-gpt.com/api/v1", "k", "TEE/glm-5.3-flash",
@@ -1445,12 +1468,73 @@ async def test_an_error_partway_through_a_hashed_stream_raises_as_the_sdks_reade
 def test_a_reply_whose_bytes_cant_be_compared_is_signed_not_verified():
     client = receipt_client()
     assert client.check_reply("req_9", sent_at=SENT, body_hash=streamed()) == "verified"
-    assert client.check_reply("req_9", sent_at=SENT) == "signed", "no bytes to compare"
-    rebuilt = receipt_client(model="TEE/gemma-4-31b-it")
-    assert rebuilt.check_reply("req_9", sent_at=SENT, body_hash=streamed(b"rebuilt")) == "signed"
+    for model in ("TEE/gemma-4-31b-it", "tee/Gemma-4-31b-it"):          # however it is written
+        rebuilt = receipt_client(model=model)
+        assert rebuilt.check_reply("req_9", sent_at=SENT, body_hash=streamed(b"rebuilt")) == "signed"
     assert receipt_client(upstream="failed").check_reply("req_9", sent_at=SENT, body_hash=streamed()) == (
         "failed"
     )
+
+
+# A reply as RedPill's gateway signs it, what it charged at the end of its `usage`, and as nano-gpt
+# passes it on since Dec 2026: that taken out.
+SIGNED_STREAM = STREAM.replace(
+    b"data: [DONE]", b'data: {"id":"req_9","choices":[],"usage":{"prompt_tokens":19,"completion_tokens":38,'
+    b'"total_tokens":57,"cost":0.0001938}}\n\ndata: [DONE]')
+PRICE_TAKEN_OUT = SIGNED_STREAM.replace(b',"cost":0.0001938', b"")
+
+
+def came(stream: bytes) -> dict:
+    """What a client keeps of a reply whose bytes were `stream`."""
+    from datoolkit.llm.tee_price import Carried
+
+    kept = Carried()
+    kept.update(stream)
+    return {"sent_at": SENT, "body_hash": "sha256:" + kept.hexdigest(), "carried": kept}
+
+
+def test_a_reply_whose_price_nano_gpt_took_out_is_verified_with_it_put_back():
+    """All it changes in a reply RedPill serves (DA Assistant, live, Dec 26 2026). Every honest one read
+    "check failed", and had its model attested again."""
+    client = receipt_client(stream=SIGNED_STREAM)
+    for altered in (True, False):                   # the hash is proof, whatever nano-gpt says of it
+        mark = client.check_reply("req_9", receipt_id="rcpt-1", altered=altered, **came(PRICE_TAKEN_OUT))
+        assert (mark, mark.receipt) == ("verified", True)
+    assert client.verify_reply("req_9", altered=True, **came(PRICE_TAKEN_OUT)) is True
+    # signed by another key, or with a receipt that doesn't hold, it is no better for it
+    for broken in ({"record_key": KEY + 1}, {"upstream": "failed"}):
+        other = receipt_client(stream=SIGNED_STREAM, **broken)
+        assert other.check_reply("req_9", altered=True, **came(PRICE_TAKEN_OUT)) == "failed"
+
+
+def test_a_reply_changed_in_any_other_way_fails_whatever_nano_gpt_says():
+    client = receipt_client(stream=SIGNED_STREAM)
+    for changed in (PRICE_TAKEN_OUT.replace(b'"ok"', b'"no"'), PRICE_TAKEN_OUT + b"\n",
+                    PRICE_TAKEN_OUT.replace(b'"total_tokens":57', b'"total_tokens":58')):
+        assert changed != PRICE_TAKEN_OUT
+        for altered in (True, False):
+            assert client.check_reply("req_9", altered=altered, **came(changed)) == "failed"
+
+
+def test_a_reply_that_cant_be_told_from_a_changed_one_is_unchecked_never_signed():
+    """nano-gpt could have any change read "signed, text not compared", by owning up to one and making
+    the prices take too long, or by ending the reply early (SealedLore's review, Dec 29 2026)."""
+    from datoolkit.llm.tee_price import AFTER_USAGE_MOST_BYTES
+
+    client = receipt_client(stream=SIGNED_STREAM)
+    endless = came(PRICE_TAKEN_OUT.replace(b'"ok"', b'"no"') + b": " + b"x" * AFTER_USAGE_MOST_BYTES)
+    with pytest.raises(ProviderError, match="couldn't be told"):
+        client.check_reply("req_9", altered=True, **endless)
+    with pytest.raises(ProviderError, match="couldn't be told"):
+        client.check_reply("req_9", altered=True, sent_at=SENT, body_hash=streamed(b"other"))
+    with pytest.raises(ProviderError, match="didn't arrive whole"):
+        client.check_reply("req_9", altered=True, sent_at=SENT)
+    # not owned up to, it is a changed reply
+    assert client.check_reply("req_9", **endless) == "failed"
+    # and a receipt that doesn't hold fails either, all the same
+    other = receipt_client(stream=SIGNED_STREAM, upstream="failed")
+    assert other.check_reply("req_9", altered=True, **endless) == "failed"
+    assert other.check_reply("req_9", sent_at=SENT) == "failed"
 
 
 def test_the_receipt_keys_are_named_short_whether_a_keyset_comes_or_not():

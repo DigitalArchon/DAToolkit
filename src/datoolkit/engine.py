@@ -1816,7 +1816,9 @@ class Engine:
     def _reply_record(result, tee: tuple | None = None) -> tuple:
         """What a TEE reply's check needs of it (llm/tee.py check_reply): the completion's id, the
         receipt its headers named, the sha256 of every byte its stream carried, nano-gpt's route,
-        and when its request was sent (its receipt must have been served after that).
+        when its request was sent (its receipt must have been served after that), whether nano-gpt
+        said it changed it, and those bytes, for the price it takes out to be put back in
+        (llm/tee_price.py): the record's alone from here on, so they go once the reply is checked.
         Every reply of a TEE model has a record, one that named no id and no receipt too: such a
         reply can't be looked up, and is "unchecked" (_reply_outcome), never left out.
 
@@ -1824,15 +1826,19 @@ class Engine:
         request went out under comes last, and the reply is checked with that one
         (_reply_outcome), whichever client the rest of its turn is checked with."""
         record = (result.id, result.receipt_id, result.body_hash, result.tee_route,
-                  getattr(result, "sent_at", None))
+                  getattr(result, "sent_at", None), getattr(result, "tee_altered", False),
+                  getattr(result, "carried", None))
+        if record[-1] is not None:
+            result.carried = None
         return (*record, tee[0]) if tee else record
 
     async def _reply_outcome(self, key: tuple[str, str], client: tee_mod.TeeClient,
                              record: tuple) -> tuple[str, tee_mod.TeeUpstream | None, bool]:
         """Was this reply the attested enclave's, as received? Checked off the event loop (it waits
         for a receipt): "verified": its record was signed by the enclave's key, for the exact bytes
-        this app got, its receipt (where read) holding; "signed": signed, the bytes not comparable;
-        "failed"; "unchecked": no record could be read; "unsigned": the provider signs none (Chutes,
+        this app got (or those and the price nano-gpt takes out), its receipt (where read) holding;
+        "signed": signed, the bytes not comparable (a model whose replies nano-gpt rebuilds); "failed";
+        "unchecked": no record could be read, or its text not told from another; "unsigned": the provider signs none (Chutes,
         unless RedPill's gateway answered instead and named its receipt: llm/tee.py signs). A
         failed one has its model, `key`, attested again before its next request (_tee_guard). A
         reply that named no id and no receipt has no record to be looked up by: it is unchecked
@@ -1847,17 +1853,19 @@ class Engine:
         ReplyCheck.receipt), for the mark's tooltip (_tee_found).
 
         `client`: the attested client to check with, unless the record names its own (_reply_record)."""
-        rid, receipt_id, body_hash, route, sent_at, *under = record
+        rid, receipt_id, body_hash, route, sent_at, altered, carried, *under = record
         client = under[0] if under else client
         upstream, receipt = None, False
         try:
             if self.cfg.settings.tee_name_upstreams:
                 found = await asyncio.to_thread(client.check, rid, receipt_id=receipt_id, body_hash=body_hash,
-                                                route=route, sent_at=sent_at, name_upstream=True)
+                                                route=route, sent_at=sent_at, altered=altered, carried=carried,
+                                                name_upstream=True)
                 outcome, upstream, receipt = found.mark, found.upstream, found.receipt
             else:
                 found = await asyncio.to_thread(client.check_reply, rid, receipt_id=receipt_id,
-                                                body_hash=body_hash, route=route, sent_at=sent_at)
+                                                body_hash=body_hash, route=route, sent_at=sent_at,
+                                                altered=altered, carried=carried)
                 outcome, receipt = str(found), bool(getattr(found, "receipt", False))
         except Exception:  # noqa: BLE001 - a check that couldn't be made is not a failed one
             # signed by the keys a model attested through RedPill's gateway alone, too, which has
@@ -5875,7 +5883,8 @@ class Engine:
         retired = None        # the model is no longer offered: {"model", "offered": [...]} for the note
         in_flight = None      # (system, messages sent, ...) of the request being streamed, for the log
         # A TEE model's replies this turn: (completion id, receipt id, sha256 of the stream's bytes,
-        # route, when it was sent, the client its request went out under), for their signed records (_reply_record;
+        # route, when it was sent, whether nano-gpt changed it, those bytes, the client its request went out
+        # under), for their signed records (_reply_record;
         # llm/tee.py check_reply)
         replies: list[tuple] = []
         tee = None
@@ -6088,7 +6097,7 @@ class Engine:
         if tee and in_flight and (len(entry["reasoning"]), len(entry["text"])) != in_flight[3:5]:
             # a reply cut short (stopped, or the stream failed) left words on the message and no
             # record to check them by: the turn is no better than "unchecked"
-            replies.append((None, None, None, None, tee[0]))
+            replies.append((None, None, None, None, None, False, None, tee[0]))
         entry["text"] = entry["text"].strip()
         if any(entry.get(k) for k in shown):
             self.chat.append(entry)

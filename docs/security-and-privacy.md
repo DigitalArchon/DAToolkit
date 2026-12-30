@@ -528,15 +528,20 @@ Confidential cases. What DA Toolkit checks:
   a turn or a research run, each against the attestation its own request went out under, and
   marked:
   - **✔ verified**: signed by an attested key, for the exact bytes DA Toolkit received, the
-    gateway's receipt (where read) holding. The mark's tooltip says whether a receipt was read:
+    gateway's receipt (where read) holding. Since December 2026 NanoGPT takes the price RedPill
+    charged out of each reply after it was signed: DA Toolkit works it out, asking nobody, and
+    puts it back in the bytes first. One that gives them the signed hash proves nothing else was
+    changed. The mark's tooltip says whether a receipt was read:
     a model attested itself is verified by its own key's signature with or without one, and
     without one nothing says the machine running the model was verified;
   - **signed, text not compared**: signed by it, but NanoGPT rebuilds this model's replies;
   - **⚠ reply not verified**: no record could be read (also when the reply named nothing to
-    look its record up by, or was cut short), or, through the gateway alone, the record
+    look its record up by, or was cut short), NanoGPT said it changed the reply and whether that
+    was only the price couldn't be told, or, through the gateway alone, the record
     came without a receipt that holds. Not a failed check, but nothing shows the reply came from
     the enclave attested. A turn or a run takes the mark of its worst reply;
-  - **✖ check failed**: another key signed it, or it isn't the bytes signed, or its receipt
+  - **✖ check failed**: another key signed it, or it isn't the bytes signed (by more than that
+    price), or its receipt
     doesn't hold: another reply's, or one the gateway says it served before DA Toolkit sent the
     request (or after the check), five minutes' leeway either way for the two clocks: an
     earlier exchange handed back. Said in a notice, and the model is attested again before

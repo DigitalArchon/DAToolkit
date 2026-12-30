@@ -113,6 +113,33 @@ async def test_a_reply_other_than_the_one_signed_fails_and_one_not_comparable_is
     assert await signature_of(engine.chat[-1]) == "signed"
 
 
+async def test_a_reply_whose_price_nanogpt_took_out_is_verified(env):  # noqa: F811
+    """As NanoGPT passes on every reply RedPill serves since Dec 2026: what RedPill charged, taken out of
+    its usage after it was signed. Each read "check failed", with a notice, its model attested again."""
+    engine, fake, _ = env
+    signed = sse(({"role": "assistant", "content": "Glass Harbor"}, "stop")).replace(
+        "data: [DONE]", 'data: {"id":"c1","object":"chat.completion.chunk","created":0,"model":"m","choices":[],'
+        '"usage":{"prompt_tokens":19,"completion_tokens":38,"total_tokens":57,"cost":0.0001938}}\n\ndata: [DONE]')
+    passed_on = signed.replace(',"cost":0.0001938', "")
+    engine._tee_factory = tee_factory(server=receipt_server, tied="statement", stream=signed.encode())
+    fake.stream_headers = {"X-Receipt-Id": "rcpt-1", "X-NanoGPT-TEE-Response": "sanitized"}
+    engine.new_case("p", "open")
+    engine.select_model("Fake", "TEE/glm-5.3")
+    await settled(engine)
+    fake.responses.append(passed_on)
+    engine.send("VPN is down")
+    await wait_turn(engine)
+    entry = engine.chat[-1]
+    assert entry["text"] == "Glass Harbor"
+    assert await signature_of(entry) == "verified" and entry["tee_receipt"] is True
+    assert not engine._tee_doubted
+    # changed in any other way, it fails, whatever NanoGPT says of it
+    fake.responses.append(passed_on.replace("Glass Harbor", "Glass Harbour"))
+    engine.send("And now?")
+    await wait_turn(engine)
+    assert engine.chat[-1]["text"] == "Glass Harbour" and await signature_of(engine.chat[-1]) == "failed"
+
+
 async def test_a_reply_handed_back_with_an_earlier_exchanges_receipt_fails(env):  # noqa: F811
     """The same bytes and their genuine receipt, served by the gateway an hour before this turn's
     request was sent: a relay replaying an earlier reply. It read "verified" on the hashes alone;

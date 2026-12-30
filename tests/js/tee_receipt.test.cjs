@@ -30,7 +30,7 @@ test("a TEE reply verified without a receipt doesn't say one was read", async ()
   const bare = badge({ tee_signature: "verified", tee_receipt: false });
   assert.deepEqual([bare.textContent, bare.getAttribute("class")], ["🛡 TEE · ✔ verified", "tee-badge ok"]);
   const unread = bare.getAttribute("title");
-  assert.match(unread, /Reply: Checked against the attested signing key: that key signed this reply's record, and the record is for the exact bytes this app received\. No receipt was read/);
+  assert.match(unread, /Reply: Checked against the attested signing key: that key signed this reply's record, and the record is for the exact bytes this app received \(the price RedPill puts at a reply's end, which NanoGPT takes out, put back first\)\. No receipt was read/);
   assert.match(unread, /nothing here says the machine running the model was verified/);
   assert.doesNotMatch(unread, /read too|receipt, read/);
   assert.ok(unread.startsWith("TEE gateway attested before sending: partially verified: x."), unread);

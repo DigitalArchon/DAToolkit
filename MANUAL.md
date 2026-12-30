@@ -1259,9 +1259,13 @@ app of the author's that attests TEE models, and tested against a real attestati
    agent's (its page checks too). After each reply DA Toolkit fetches the record NanoGPT keeps
    for it (by the receipt id the reply named, waiting a little while it is written, or by its
    id), signed with EIP-191 by the attested key or, through RedPill's gateway, by any key its
-   quote binds. The record names a hash of the reply as the gateway sent it, which for most
-   models is the exact stream DA Toolkit received, so a TEE model is always asked for a stream,
-   a write-up or a second opinion too; where RedPill's signed receipt comes with it, that is
+   quote binds. The record names a hash of the reply as the gateway sent it, so a TEE model is
+   always asked for a stream, a write-up or a second opinion too, and every byte of it is
+   hashed as it comes. Since December 2026 NanoGPT takes one thing out of each reply of a model
+   RedPill serves, after it was signed: the price RedPill charged. DA Toolkit works that price
+   out, asking nobody, and puts it back in the bytes that came. A price that gives them the
+   signed hash proves that nothing else was changed, since the hash covers every byte; where
+   none does, the check fails. Where RedPill's signed receipt comes with it, that is
    checked too (Ed25519, under the keys kept at attestation, for the same request and reply,
    its upstream verified, and served after DA Toolkit sent the request: a receipt the gateway
    says it served earlier, or after the check, is another exchange's handed back, with five
@@ -1269,8 +1273,8 @@ app of the author's that attests TEE models, and tested against a real attestati
    with what its check showed, beside the AI's message, the image's description, the write-up,
    the second opinion in the queue, the research card or the compaction summary; a turn or a
    research run takes the mark of its worst reply:
-   - **✔ verified**: signed by the attested key, for the exact bytes received, its receipt
-     (where read) holding. For a model RedPill serves, the receipt says the machine the reply
+   - **✔ verified**: signed by the attested key, for the exact bytes received (the price
+     NanoGPT takes out put back first), its receipt (where read) holding. For a model RedPill serves, the receipt says the machine the reply
      came from was verified: that last part is the gateway's word. A model attested itself is
      verified by its own key's signature, with a receipt or without, so the tooltip says
      whether one was read: without one, nothing says the machine running the model was
@@ -1280,12 +1284,13 @@ app of the author's that attests TEE models, and tested against a real attestati
    - **⚠ reply not verified**: no record of the reply could be read (the provider keeps none,
      it was out of reach, the gateway's keys changed since the attestation, or the reply named
      neither an id nor a receipt to look its record up by, or was cut short by Stop or a
-     failed stream), or, for a model
+     failed stream), or NanoGPT said it changed the reply and whether that was only the price
+     couldn't be told in the three seconds given to it, or, for a model
      attested through RedPill's gateway alone, its record came with no receipt that holds: the
      gateway's signature says only that the reply passed through it, and the receipt is its
      word that the model's own enclave answered;
    - **✖ check failed**: the reply doesn't match its record: another key signed it, it names
-     other bytes, or its receipt doesn't hold (another reply's, or one served before the
+     other bytes (by more than that price), or its receipt doesn't hold (another reply's, or one served before the
      request was sent);
    - **unsigned**: the provider signs no replies (Chutes); every instance that could answer
      was attested before sending instead, but nothing shows which one answered. A reply

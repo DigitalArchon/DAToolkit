@@ -18,7 +18,7 @@ import httpx
 from openai import APIError, APIStatusError, AsyncOpenAI, DefaultAsyncHttpxClient, Timeout
 from openai.types.chat import ChatCompletionChunk
 
-from . import netguard
+from . import netguard, tee_price
 from .errors import error_words
 from .secure_http import (ACCEPT_ENCODING, MAX_BODY_BYTES, MAX_ERROR_BYTES, USER_AGENT, ProviderError, encoded,
                           loads, too_much, without_fingerprints)
@@ -254,6 +254,11 @@ class TurnResult:
     tee_route: str | None = None
     body_hash: str | None = None
     sent_at: float | None = None
+    # And whether nano-gpt said it changed the reply after the gateway signed it, with the bytes that
+    # came, for the price it takes out of one to be put back in (llm/tee_price.py): kept until the
+    # reply is checked, and in no log or copy of this
+    tee_altered: bool = False
+    carried: tee_price.Carried | None = field(default=None, repr=False, compare=False)
     # Anthropic's Messages API (llm/anthropic_api.py): the turn's own content blocks, kept so they
     # go back unchanged (thinking signatures, search results); the state rendered before it as a
     # turn-scoped system message; its prefix fingerprint; the searches Anthropic ran, the sources
@@ -406,16 +411,21 @@ class LLMClient:
         SealedLore's providers/openai_compat.py (Nov 2026).
 
         With `receipts`, when the request went is kept too (`TurnResult.sent_at`): a receipt the
-        gateway says it served before then isn't this request's (llm/tee.py `_receipt_holds`)."""
+        gateway says it served before then isn't this request's (llm/tee.py `_receipt_holds`). And
+        a TEE model's bytes themselves (`TurnResult.carried`), for the price nano-gpt takes out of
+        its replies to be put back in (llm/tee_price.py)."""
         try:
             sent_at = time.time()
             async with self._client.chat.completions.with_streaming_response.create(**kwargs) as response:
-                body = hashlib.sha256()
+                kept = receipts and str(kwargs.get("model") or "").strip().lower().startswith("tee/")
+                body = tee_price.Carried() if kept else hashlib.sha256()
                 if receipts:
                     acc.result.sent_at = sent_at
                     acc.result.receipt_id = (response.headers.get("x-receipt-id")
                                              or response.headers.get("x-tee-signature-id"))
                     acc.result.tee_route = response.headers.get("x-tee-verification-route")
+                    altered = response.headers.get("x-nanogpt-tee-response") or ""
+                    acc.result.tee_altered = altered.strip().lower() == "sanitized"
                 done = saw_data = unread = False
                 async for line in read_lines(response.iter_bytes(), body, response.http_response.request.url):
                     if done or not line.startswith("data:"):
@@ -457,6 +467,7 @@ class LLMClient:
                     raise cut_off(response.http_response)
                 if receipts:
                     acc.result.body_hash = "sha256:" + body.hexdigest()
+                    acc.result.carried = body if kept else None
         except APIStatusError as e:              # only the request's own answer raises it
             redirect = redirected(e)
             if redirect is None:
