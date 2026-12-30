@@ -512,7 +512,7 @@ Confidential cases. What DA Toolkit checks:
     shows which instance answered.
   - A model whose own evidence can't be had for our nonce, but which RedPill's gateway answers,
     is **attested through the gateway alone**: its own enclave is then entirely the gateway's
-    word, and each reply is verified only with a receipt that holds.
+    word.
 - **Attested again** before a send once the attestation is 15 minutes old (time asleep counts),
   or once a reply has failed its check. **Nothing is sent while a model is being attested**, or
   after its attestation was refused: a request waits for the attestation under way (and for a
@@ -528,17 +528,17 @@ Confidential cases. What DA Toolkit checks:
   a turn or a research run, each against the attestation its own request went out under, and
   marked:
   - **✔ verified**: signed by an attested key, for the exact bytes DA Toolkit received, the
-    gateway's receipt (where read) holding. Since December 2026 NanoGPT takes the price RedPill
+    gateway's receipt holding. Since December 2026 NanoGPT takes the price RedPill
     charged out of each reply after it was signed: DA Toolkit works it out, asking nobody, and
     puts it back in the bytes first. One that gives them the signed hash proves nothing else was
-    changed. The mark's tooltip says whether a receipt was read:
-    a model attested itself is verified by its own key's signature with or without one, and
-    without one nothing says the machine running the model was verified;
+    changed. (A reply saved by an earlier version may have been verified with no receipt read,
+    and its tooltip says so);
   - **signed, text not compared**: signed by it, but NanoGPT rebuilds this model's replies;
   - **⚠ reply not verified**: no record could be read (also when the reply named nothing to
     look its record up by, or was cut short), NanoGPT said it changed the reply and whether that
-    was only the price couldn't be told, or, through the gateway alone, the record
-    came without a receipt that holds. Not a failed check, but nothing shows the reply came from
+    was only the price couldn't be told, or the record
+    came without a receipt that could be read, which is what says when the reply was served.
+    Not a failed check, but nothing shows the reply came from
     the enclave attested. A turn or a run takes the mark of its worst reply;
   - **✖ check failed**: another key signed it, or it isn't the bytes signed (by more than that
     price), or its receipt

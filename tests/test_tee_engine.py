@@ -113,10 +113,15 @@ async def test_a_reply_other_than_the_one_signed_fails_and_one_not_comparable_is
     assert await signature_of(engine.chat[-1]) == "signed"
 
 
-async def test_a_reply_whose_price_nanogpt_took_out_is_verified(env):  # noqa: F811
+@pytest.mark.parametrize("named", [False, True], ids=["mark alone", "provider named"])
+async def test_a_reply_whose_price_nanogpt_took_out_is_verified(env, monkeypatch, named):  # noqa: F811
     """As NanoGPT passes on every reply RedPill serves since Dec 2026: what RedPill charged, taken out of
     its usage after it was signed. Each read "check failed", with a notice, its model attested again."""
+    from datoolkit.llm import tee_price
+
+    monkeypatch.setattr(tee_price, "SEARCH_SECONDS", 60)         # every price is tried, however slow the machine
     engine, fake, _ = env
+    engine.save_settings({"tee_name_upstreams": named})          # each has its own call of the check
     signed = sse(({"role": "assistant", "content": "Glass Harbor"}, "stop")).replace(
         "data: [DONE]", 'data: {"id":"c1","object":"chat.completion.chunk","created":0,"model":"m","choices":[],'
         '"usage":{"prompt_tokens":19,"completion_tokens":38,"total_tokens":57,"cost":0.0001938}}\n\ndata: [DONE]')
@@ -138,6 +143,14 @@ async def test_a_reply_whose_price_nanogpt_took_out_is_verified(env):  # noqa: F
     engine.send("And now?")
     await wait_turn(engine)
     assert engine.chat[-1]["text"] == "Glass Harbour" and await signature_of(engine.chat[-1]) == "failed"
+    # where not every price could be tried, what NanoGPT says of it is what tells "not verified" from "failed"
+    for says, found in (("sanitized", "unchecked"), ("exact", "failed")):
+        fake.stream_headers["X-NanoGPT-TEE-Response"] = says
+        fake.responses.append(passed_on.replace("Glass Harbor", "Glass Harbour")
+                              + ": " + "x" * tee_price.AFTER_USAGE_MOST_BYTES + "\n\n")
+        engine.send("And now?")
+        await wait_turn(engine)
+        assert await signature_of(engine.chat[-1]) == found, says
 
 
 async def test_a_reply_handed_back_with_an_earlier_exchanges_receipt_fails(env):  # noqa: F811
@@ -332,7 +345,7 @@ async def test_a_tee_vision_helper_is_attested_before_an_image_goes_to_it_and_it
     engine, fake, _ = env
     engine.cfg.providers[0].vision_overrides = {"text/model": "no", "TEE/kimi-k3": "yes"}
     described = sse(({"role": "assistant", "content": "A console menu."}, "stop"))
-    engine._tee_factory = tee_factory(reply=described.encode())
+    engine._tee_factory = tee_factory(server=receipt_server, stream=described.encode())
     engine.new_case("h", "open")
     engine.select_model("Fake", "text/model")
     engine.save_settings({"vision_model": "Fake|TEE/kimi-k3"})
@@ -1097,12 +1110,12 @@ def test_the_worst_of_several_replies_is_what_their_mark_says():
     assert found([]) == {"tee_signature": "unchecked"}
 
 
-async def test_a_reply_verified_without_a_receipt_says_none_was_read(env):  # noqa: F811
-    """A model attested itself is verified by its own key's signature, with a receipt or without:
-    the mark's tooltip said a receipt was read either way. Which it was is kept with the mark."""
+async def test_a_reply_without_a_receipt_is_not_verified_however_its_model_was_attested(env):  # noqa: F811
+    """An earlier reply handed back with its receipt cut read "verified" (until Dec 30 2026). That one was
+    read is kept with the mark of a reply that is."""
     engine, fake, _ = env
     reply = sse(({"role": "assistant", "content": "Let's look."}, "stop"))
-    for with_receipt in (True, False):
+    for with_receipt, expected in ((True, ("verified", True)), (False, ("unchecked", None))):
         engine._tee_factory = tee_factory(server=receipt_server, tied="statement", stream=reply.encode(),
                                           with_receipt=with_receipt)
         engine.new_case(f"r{with_receipt}", "open")
@@ -1113,12 +1126,11 @@ async def test_a_reply_verified_without_a_receipt_says_none_was_read(env):  # no
         engine.send("VPN is down")
         await wait_turn(engine)
         entry = engine.chat[-1]
-        assert await signature_of(entry) == "verified"          # either way: the rule is the verifier's
-        assert entry["tee_receipt"] is with_receipt
+        assert (await signature_of(entry), entry.get("tee_receipt")) == expected
         engine.conv = list(TALK)
         fake.responses.append(reply)
         out = await engine.ticket_summary()
-        assert (out["tee_signature"], out["tee_receipt"]) == ("verified", with_receipt)
+        assert (out["tee_signature"], out.get("tee_receipt")) == expected
 
 
 def held_at(engine, fake, when):

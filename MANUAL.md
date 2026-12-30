@@ -1193,8 +1193,7 @@ app of the author's that attests TEE models, and tested against a real attestati
      that keyset has its receipt keys bound by the hardware too. A model whose own evidence
      can't be had for our nonce, but which the gateway answers (`TEE/deepseek-v3.2`, whose
      evidence is relayed for the relay's nonce, and `TEE/qwen3.6-27b`, whose attestation times
-     out), is attested through the gateway instead, and each of its replies is verified only
-     with a receipt that holds (step 4). A report that doesn't bind our nonce is refused;
+     out), is attested through the gateway instead. A report that doesn't bind our nonce is refused;
      where NanoGPT has none (models only Chutes or Tinfoil serves), the model's own evidence
      is taken as before. An attestation the provider took too long for is asked once more
      with a new nonce; each request may take up to a minute and a half (Chutes' evidence
@@ -1265,30 +1264,30 @@ app of the author's that attests TEE models, and tested against a real attestati
    RedPill serves, after it was signed: the price RedPill charged. DA Toolkit works that price
    out, asking nobody, and puts it back in the bytes that came. A price that gives them the
    signed hash proves that nothing else was changed, since the hash covers every byte; where
-   none does, the check fails. Where RedPill's signed receipt comes with it, that is
+   none of them does, the check fails. RedPill's signed receipt, which comes with it, is
    checked too (Ed25519, under the keys kept at attestation, for the same request and reply,
    its upstream verified, and served after DA Toolkit sent the request: a receipt the gateway
    says it served earlier, or after the check, is another exchange's handed back, with five
-   minutes' leeway either way for the two clocks). Each reply is marked
+   minutes' leeway either way for the two clocks). A record that comes without one doesn't say
+   when its reply was served, so it verifies nothing. Each reply is marked
    with what its check showed, beside the AI's message, the image's description, the write-up,
    the second opinion in the queue, the research card or the compaction summary; a turn or a
    research run takes the mark of its worst reply:
    - **✔ verified**: signed by the attested key, for the exact bytes received (the price
-     NanoGPT takes out put back first), its receipt (where read) holding. For a model RedPill serves, the receipt says the machine the reply
-     came from was verified: that last part is the gateway's word. A model attested itself is
-     verified by its own key's signature, with a receipt or without, so the tooltip says
-     whether one was read: without one, nothing says the machine running the model was
-     verified;
+     NanoGPT takes out put back first), its receipt holding. For a model RedPill serves, the
+     receipt says the machine the reply came from was verified: that last part is the
+     gateway's word. (A reply saved by an earlier version may have been verified with no
+     receipt read, and its tooltip says so);
    - **signed, text not compared**: signed by the attested key, but NanoGPT rebuilds this
      model's replies, so the text can't be compared with the record;
    - **⚠ reply not verified**: no record of the reply could be read (the provider keeps none,
      it was out of reach, the gateway's keys changed since the attestation, or the reply named
      neither an id nor a receipt to look its record up by, or was cut short by Stop or a
      failed stream), or NanoGPT said it changed the reply and whether that was only the price
-     couldn't be told in the three seconds given to it, or, for a model
-     attested through RedPill's gateway alone, its record came with no receipt that holds: the
-     gateway's signature says only that the reply passed through it, and the receipt is its
-     word that the model's own enclave answered;
+     couldn't be told in the three seconds given to it, or its
+     record came with no receipt that could be read: the signature doesn't say when the reply
+     was served, so an earlier one could have been handed back, nor that the model's own
+     enclave answered;
    - **✖ check failed**: the reply doesn't match its record: another key signed it, it names
      other bytes (by more than that price), or its receipt doesn't hold (another reply's, or one served before the
      request was sent);

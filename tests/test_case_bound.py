@@ -15,6 +15,7 @@ from datoolkit.llm.client import LLMClient
 
 from test_compact import _three_exchanges
 from test_engine import env, sse, tool_call_stream, wait_turn  # noqa: F401
+from test_tee import receipt_server
 from test_tee_engine import settled, tee_factory
 
 
@@ -135,7 +136,7 @@ async def test_a_compaction_cancelled_by_a_case_switch_is_logged_in_its_own_case
 async def _tee_turn_held(engine, fake):
     """A TEE turn in case A whose reply-signature check waits for the returned event."""
     reply = sse(({"role": "assistant", "content": "Let's look."}, "stop"))
-    engine._tee_factory = tee_factory(reply=reply.encode())
+    engine._tee_factory = tee_factory(server=receipt_server, stream=reply.encode())
     engine.new_case("Case A", "open")
     engine.select_model("Fake", "TEE/glm-5.3")
     await settled(engine)

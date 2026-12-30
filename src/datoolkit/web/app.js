@@ -851,11 +851,11 @@ function attestLabel(att) {
 // each tooltip says what is someone's word (SealedLore's TEE_MARK_TIPS, 9af15c1).
 const TEE_SIGNATURE = {
   checking: ["checking reply…", "", "Asking NanoGPT for this reply's signed record…"],
-  verified: ["✔ verified", "ok", "The attested enclave's key signed this reply's record, and the record is for the exact bytes this app received (the price RedPill puts at a reply's end, which NanoGPT takes out, put back first). For a model RedPill serves, that enclave is RedPill's gateway, which passed the request on to the machine running the model: the gateway's signed receipt, read too, says that machine was verified, which is the gateway's word, not checked by DA Toolkit (the top bar says what was attested). The receipt is only as strong as its key, which the attestation names when the hardware's quote doesn't bind it."],
+  verified: ["✔ verified", "ok", "The attested enclave's key signed this reply's record, and the record is for the exact bytes this app received (the price RedPill puts at a reply's end, which NanoGPT takes out, put back first). For a model RedPill serves, that enclave is RedPill's gateway, which passed the request on to the machine running the model: the gateway's signed receipt, read too, says that machine was verified, which is the gateway's word, not checked by DA Toolkit (the top bar says what was attested), and that the reply was served after this request was sent. The receipt is only as strong as its key, which the attestation names when the hardware's quote doesn't bind it."],
   signed: ["signed, text not compared", "", "The attested enclave's key signed this reply's record, but the reply's text can't be compared with it (NanoGPT rebuilds this model's replies), so a change on the way here wouldn't show. As for a verified reply, the machine running the model is the gateway's word."],
   failed: ["✖ check failed", "bad", "This reply doesn't match its record: not signed by the attested enclave's key, not the bytes that were signed, or its receipt doesn't hold (another key, another reply, one the gateway served before this request was sent, or a model that wasn't verified). Treat it with suspicion. The enclave is attested again before anything more is sent to it."],
   unsigned: ["unsigned", "", "This model's provider (Chutes) signs no replies, so nothing shows which machine answered: every instance that could answer was attested before sending, but NanoGPT routes each request, and a model may be served elsewhere when its provider is busy. A reply RedPill's gateway answers in its place names a receipt, and is checked against the gateway's attested keys."],
-  unchecked: ["⚠ reply not verified", "warn", "No signed record of this reply could be read (the provider kept none, it was out of reach, the gateway's keys changed since it was attested, or, for a model attested through RedPill's gateway alone, its record came with no receipt), or the reply couldn't be compared with it (cut short, or changed by NanoGPT in a way that couldn't be told from the price it takes out), so nothing shows it came from the enclave that was attested. NanoGPT routes each request, and a model may be served elsewhere when its provider is busy. That is not a failed check."],
+  unchecked: ["⚠ reply not verified", "warn", "No signed record of this reply could be read (the provider kept none, it was out of reach, the gateway's keys changed since it was attested, or its record came with no receipt this app could read, which is what says when a reply was served), or the reply couldn't be compared with it (cut short, or changed by NanoGPT in a way that couldn't be told from the price it takes out), so nothing shows it came from the enclave that was attested. NanoGPT routes each request, and a model may be served elsewhere when its provider is busy. That is not a failed check."],
 };
 // Who ran a TEE reply's model, by RedPill's record of it (Settings → Model, "Name the provider behind
 // each TEE reply"; llm/tee.py served_by): shown only beside a mark whose receipt the name rests on, and
@@ -867,17 +867,16 @@ function teeRunBy(e) {
 function teeBadge(e) {
   const [text, cls, said] = TEE_SIGNATURE[e.tee_signature] || ["", "", ""];
   // Whether a receipt was read under the attested keys and held, for every reply the mark is of
-  // (e.tee_receipt, engine.py _tee_found): a model attested itself is verified by its own key's
-  // signature, with or without one, and the tooltip said a receipt was read either way. Without
-  // one it says so, and what the signature alone shows. An entry saved before Nov 13 2026 doesn't
-  // say whether one was read, and its tooltip says that.
+  // (e.tee_receipt, engine.py _tee_found), as for every one since Dec 30 2026. An entry saved
+  // before may be verified by its key's signature alone: its tooltip says so, and what that
+  // shows. One saved before Nov 13 2026 doesn't say whether one was read, and its tooltip says that.
   let why = said;
   if (["verified", "signed"].includes(e.tee_signature) && e.tee_receipt !== true) {
     const compared = e.tee_signature === "verified"
       ? "and the record is for the exact bytes this app received (the price RedPill puts at a reply's end, which NanoGPT takes out, put back first)"
       : "but the reply's text can't be compared with it (NanoGPT rebuilds this model's replies), so a change on the way here wouldn't show";
     why = e.tee_receipt === false
-      ? `Checked against the attested signing key: that key signed this reply's record, ${compared}. No receipt was read (none came with the record, or the attestation kept no receipt keys to read one by; where the mark is of several replies, at least one had none). So for a model RedPill serves, nothing here says the machine running the model was verified: the signature shows that the reply passed through the attested gateway (the top bar says what was attested).`
+      ? `Checked against the attested signing key: that key signed this reply's record, ${compared}. No receipt was read (none came with the record, or the attestation kept no receipt keys to read one by; where the mark is of several replies, at least one had none). So for a model RedPill serves, nothing here says the machine running the model was verified, or when the reply was served: the signature shows that it passed through the attested gateway (the top bar says what was attested). A reply checked today would read "not verified".`
       : `${said} Whether a receipt was read for this reply wasn't kept with it (it was saved by an earlier version).`;
   }
   // "TEE gateway attested before sending" for RedPill's gateway; an entry saved before Nov 11 2026

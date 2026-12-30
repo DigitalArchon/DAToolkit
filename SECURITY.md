@@ -35,8 +35,7 @@ Anything that breaks one of DA Toolkit's promises, which
 - flaws in TEE attestation (a model's own evidence, or RedPill's gateway's report it may be
   attested through), reply-signature checks (a TEE model's reply going unchecked anywhere: the
   chat, an image's description, a write-up, a second opinion, compaction or research; checked
-  against a key no attested quote binds; or verified, through RedPill's gateway alone, without a
-  receipt that holds) or the end-to-end encrypted Private Mode path;
+  against a key no attested quote binds; or verified without a receipt that holds) or the end-to-end encrypted Private Mode path;
 - anything reaching a TEE model while its attestation is under way or after it was refused, or
   a mark or the top bar claiming more than was attested (RedPill's gateway is not the machine
   that runs the model);

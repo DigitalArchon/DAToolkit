@@ -1281,7 +1281,7 @@ test("a TEE reply's tooltip says what was attested before it was sent, and what 
   assert.match(title({ tee_signature: "verified" }), /the gateway's word, not checked by DA Toolkit/);
   assert.match(title({ tee_signature: "signed" }), /the machine running the model is the gateway's word/);
   assert.match(title({ tee_signature: "unsigned" }), /nothing shows which machine answered/);
-  assert.match(title({ tee_signature: "unchecked" }), /attested through RedPill's gateway alone, its record came with no receipt/);
+  assert.match(title({ tee_signature: "unchecked" }), /its record came with no receipt this app could read, which is what says when a reply was served/);
   for (const result of ["verified", "signed", "failed", "unchecked", "unsigned"]) {
     assert.match(title({ tee_signature: result }), /passes NanoGPT's servers in the clear\. A private\/ model is end-to-end encrypted instead\.$/);
   }
